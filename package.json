@@ -1,0 +1,19 @@
+{
+  "name": "activity-database",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ActivityDatabase: user accounts, Garmin activity files stored raw, time-series samples, and queries for raw data, series, and averages.",
+  "type": "module",
+  "packageManager": "npm@11.0.0",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "fastify": "^5.0.0"
+  }
+}
