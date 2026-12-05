@@ -15,7 +15,7 @@
 // haversine distance over elapsed time between consecutive timed
 // points. Distance and duration are computed once at ingest.
 
-function haversineMeters(lat1, lon1, lat2, lon2) {
+export function haversineMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = (d) => (d * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
@@ -28,6 +28,36 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 
 export function haversineMetersForTest(...args) {
   return haversineMeters(...args);
+}
+
+export function computeStatsFromSamples(samples) {
+  if (!samples || samples.length === 0) {
+    return { distanceM: null, durationS: null };
+  }
+  let firstTime = null;
+  let lastTime = null;
+  let distanceM = 0;
+  let prevPos = null;
+  let hasPos = false;
+  for (const s of samples) {
+    const t = s.t ? Date.parse(s.t) : NaN;
+    if (Number.isFinite(t)) {
+      if (firstTime === null) firstTime = t;
+      lastTime = t;
+    }
+    if (s.lat != null && s.lon != null) {
+      hasPos = true;
+      if (prevPos) {
+        distanceM += haversineMeters(prevPos.lat, prevPos.lon, s.lat, s.lon);
+      }
+      prevPos = s;
+    }
+  }
+  const durationS = firstTime !== null && lastTime !== null ? (lastTime - firstTime) / 1000 : null;
+  if (!hasPos) {
+    return { distanceM: null, durationS };
+  }
+  return { distanceM, durationS };
 }
 
 function numIn(block, pattern) {

@@ -53,6 +53,31 @@ silently contradict this log.
   cycling/bike→`ride`, swimming→`swim`, walking→`walk`,
   hiking→`hike`, workout→`workout`, anything else→`other`.
   The original filename and format are always kept.
+- FIT: v2 (2026-12-05) implements full record parsing in pure Node
+  `src/fit.js` hand-written decoder, no new dependency. The decoder
+  reads header + dataSize, loops record headers (normal and
+  compressed timestamp), tracks localNum → {arch, globalNum,
+  fieldDefs} definitions, decodes base types (enum, sint8/uint8,
+  sint16/uint16, sint32/uint32, float32/float64, etc.), skips unknown
+  fields/messages and developer data fields without failing. Invalid
+  sentinel values (0xFF, 0xFFFF, 0x7FFFFFFF, etc.) map to null, never
+  throw. Only global message 20 (record) is mapped to samples:
+  field 253 timestamp (FIT epoch 631065600 → ISO), 0/1 position
+  semicircles *180/2^31, 2 altitude /5-500, 3 hr, 4 cadence, 6 speed
+  /1000, 7 power, plus enhanced altitude 78 and enhanced speed 73 as
+  fallback. Compressed timestamp accumulation handles 5-bit offset with
+  32s rollover per spec, preserving elapsed_s monotonicity. File order
+  preserved into samples {seq,t,elapsed_s,lat,lon,ele_m,hr_bpm,
+  speed_mps,cadence,power_w}. Distance/duration reuse shared
+  `computeStatsFromSamples` from `src/gpx.js` (haversine). `inspectFit`
+  remains the 422 gate; trailing file CRC is best-effort (not required
+  for validity). Empty data section yields parse_status `empty`.
+- Unsupported remains: chained FIT files (concatenated headers), lap
+  (19), session (18), file_id (0) parsing beyond skip, developer field
+  content, and fields beyond those listed (temperature, running dynamics).
+  Decoder approach: definition-before-data, multiple local defs, unknown
+  skip, order preserved, programmatic binary builder per FIT protocol,
+  no invented series, no false claim of real Garmin export.
 - Distance is haversine distance over ordered trackpoints,
   computed once at ingest and stored on the activity.
   Averages are SQL aggregates over stored samples.
@@ -69,12 +94,24 @@ silently contradict this log.
 - Series `limit` defaults to 1000, max 10000. Field
   selection is a comma list of known sample fields only.
 
+## 2026-12-05 — FIT full parsing (AC-1)
+
+- Hand-written decoder chosen over library: ~350 LOC pure Node,
+  no dependency, auditable, matches guardrail. Library would add size,
+  license, maintenance burden for only record 20 needed by current
+  endpoints.
+- Never fakes data: unsupported messages/fields skipped, sentinel
+  invalid → null, corrupt file → 422 with no row/file leak. Parse
+  happens before BEGIN IMMEDIATE, rollback + unlink on failure.
+- Remaining unsupported: chained files, lap/session, file_id details,
+  developer fields content, temperature/respiration/running dynamics.
+  Documented as future extension.
+
 ## Open (not decided)
 
 - UI: upload/list/charts, or API-only indefinitely?
-- FIT parser: library vs hand-written decoder, and which
-  Garmin fields beyond heart rate/speed/cadence/power are
-  required (e.g. temperature, respiration, running dynamics)?
+- FIT extensions: which Garmin fields beyond hr/speed/cadence/power
+  (temperature, respiration, running dynamics) are required next?
 - File retention / quotas / max activities per user.
 - Whether activities can be shared with other users, and
   under what visibility model (private by default in v1).

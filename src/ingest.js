@@ -1,7 +1,7 @@
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parseTrackpoints, normalizeActivityType, formatFromFilename } from './gpx.js';
-import { inspectFit } from './fit.js';
+import { parseTrackpoints, normalizeActivityType, formatFromFilename, computeStatsFromSamples } from './gpx.js';
+import { inspectFit, parseFit } from './fit.js';
 
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const ALLOWED_FORMATS = ['gpx', 'fit', 'tcx'];
@@ -37,7 +37,23 @@ export function ingestActivity(db, uploadsDir, { userId, filename, buffer, type,
     } catch (err) {
       throw Object.assign(new Error(err.message), { status: 422 });
     }
-    parseStatus = 'needs-parser';
+    let parsed;
+    try {
+      parsed = parseFit(buffer);
+    } catch (err) {
+      throw Object.assign(new Error(err.message), { status: 422 });
+    }
+    samples = parsed.samples;
+    // Use shared stats helper so distance/duration are computed same as GPX
+    if (samples.length > 0) {
+      const stats = computeStatsFromSamples(samples);
+      distanceM = stats.distanceM ?? parsed.distanceM ?? null;
+      durationS = stats.durationS ?? parsed.durationS ?? null;
+    } else {
+      distanceM = null;
+      durationS = null;
+    }
+    parseStatus = parsed.parseStatus;
   } else {
     let parsed;
     try {
