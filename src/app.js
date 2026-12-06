@@ -1,9 +1,9 @@
 import { createReadStream, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { openDb } from './db.js';
-import { hashPassword, verifyPassword, isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
-import { ingestActivity, MAX_FILE_BYTES } from './ingest.js';
+import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
+import { createServices, MAX_FILE_BYTES } from './services/index.js';
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
 
@@ -28,6 +28,7 @@ export function buildApp({
   }
   const uploadsRoot = resolve(uploadsDir);
   const db = openDb(dbPath);
+  const services = createServices({ db, uploadsRoot });
   const app = Fastify({ logger: false, bodyLimit: MAX_FILE_BYTES + 1024 * 1024 });
 
   // Raw file uploads arrive as octet-stream bodies; keep them as Buffers.
@@ -57,11 +58,10 @@ export function buildApp({
     }
     const normalized = String(email).toLowerCase();
     try {
-      const info = db.prepare('INSERT INTO users (email, password_hash) VALUES (?, ?)').run(normalized, hashPassword(password));
-      const userId = Number(info.lastInsertRowid);
-      const token = signSession(sessionKey, { userId, exp: Date.now() + 12 * 60 * 60 * 1000 });
+      const user = services.users.register({ email: normalized, password });
+      const token = signSession(sessionKey, { userId: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 });
       reply.header('Set-Cookie', sessionCookie(token));
-      return reply.code(201).send({ ok: true, user: { id: userId, email: normalized } });
+      return reply.code(201).send({ ok: true, user: { id: user.id, email: user.email } });
     } catch {
       return reply.code(409).send({ error: 'email_taken' });
     }
@@ -69,13 +69,13 @@ export function buildApp({
 
   app.post('/api/auth/login', async (request, reply) => {
     const { email, password } = request.body ?? {};
-    const row = db.prepare('SELECT id, email, password_hash FROM users WHERE email = ?').get(String(email || '').toLowerCase());
-    if (!row || !verifyPassword(String(password || ''), row.password_hash)) {
+    const user = services.users.login({ email: String(email || '').toLowerCase(), password: String(password || '') });
+    if (!user) {
       return reply.code(401).send({ error: 'invalid_credentials' });
     }
-    const token = signSession(sessionKey, { userId: row.id, exp: Date.now() + 12 * 60 * 60 * 1000 });
+    const token = signSession(sessionKey, { userId: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 });
     reply.header('Set-Cookie', sessionCookie(token));
-    return { ok: true, user: { id: row.id, email: row.email } };
+    return { ok: true, user: { id: user.id, email: user.email } };
   });
 
   app.post('/api/auth/logout', async (_request, reply) => {
@@ -84,38 +84,23 @@ export function buildApp({
   });
 
   app.get('/api/auth/me', async (request) => {
-    const row = db.prepare('SELECT id, email FROM users WHERE id = ?').get(request.user.userId);
+    const row = services.users.getById(request.user.userId);
     if (!row) return { error: 'not_found' };
     return { ok: true, user: row };
   });
-
-  function ownedActivity(request, id) {
-    return db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, request.user.userId) ?? null;
-  }
 
   app.get('/api/activities', async (request) => {
     const { type, from, to } = request.query;
     const limit = parseLimit(request.query.limit, 100, 1000);
     const offset = Math.max(0, Math.floor(Number(request.query.offset) || 0));
-    const clauses = ['user_id = ?'];
-    const params = [request.user.userId];
-    if (type) {
-      clauses.push('type = ?');
-      params.push(String(type).toLowerCase());
-    }
-    if (from) {
-      clauses.push('started_at >= ?');
-      params.push(String(from));
-    }
-    if (to) {
-      clauses.push('started_at <= ?');
-      params.push(String(to));
-    }
-    const rows = db
-      .prepare(`SELECT * FROM activities WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(started_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset);
-    const total = db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${clauses.join(' AND ')}`).get(...params).n;
-    return { activities: rows, total, limit, offset };
+    const result = services.activities.listForUser(request.user.userId, {
+      type: type ? String(type) : undefined,
+      from: from ? String(from) : undefined,
+      to: to ? String(to) : undefined,
+      limit,
+      offset,
+    });
+    return { activities: result.rows, total: result.total, limit, offset };
   });
 
   app.post('/api/activities/upload', async (request, reply) => {
@@ -127,8 +112,7 @@ export function buildApp({
     const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body ?? []);
     if (buffer.length > MAX_FILE_BYTES) return reply.code(413).send({ error: 'file_too_large' });
     try {
-      const activity = ingestActivity(db, uploadsRoot, {
-        userId: request.user.userId,
+      const activity = services.activities.uploadForUser(request.user.userId, {
         filename,
         buffer,
         type,
@@ -141,13 +125,13 @@ export function buildApp({
   });
 
   app.get('/api/activities/:id', async (request, reply) => {
-    const activity = ownedActivity(request, Number(request.params.id));
+    const activity = services.activities.getForUser(request.user.userId, Number(request.params.id));
     if (!activity) return reply.code(404).send({ error: 'not_found' });
     return { activity };
   });
 
   app.get('/api/activities/:id/series', async (request, reply) => {
-    const activity = ownedActivity(request, Number(request.params.id));
+    const activity = services.activities.getForUser(request.user.userId, Number(request.params.id));
     if (!activity) return reply.code(404).send({ error: 'not_found' });
     const fields = String(request.query.fields || '')
       .split(',')
@@ -156,46 +140,23 @@ export function buildApp({
     const selected = fields.length ? fields : SAMPLE_FIELDS;
     const limit = parseLimit(request.query.limit, 1000, 10000);
     const offset = Math.max(0, Math.floor(Number(request.query.offset) || 0));
-    const clauses = ['activity_id = ?'];
-    const params = [activity.id];
-    if (request.query.start) {
-      clauses.push('t >= ?');
-      params.push(String(request.query.start));
-    }
-    if (request.query.end) {
-      clauses.push('t <= ?');
-      params.push(String(request.query.end));
-    }
-    const cols = selected.map((f) => `"${f}"`).join(', ');
-    const rows = db
-      .prepare(`SELECT ${cols} FROM samples WHERE ${clauses.join(' AND ')} ORDER BY seq LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset);
-    const total = db.prepare(`SELECT COUNT(*) AS n FROM samples WHERE ${clauses.join(' AND ')}`).get(...params).n;
-    return { activityId: activity.id, samples: rows, total, limit, offset, fields: selected };
+    const result = services.samples.getSeriesForActivity(activity, {
+      fields: selected,
+      limit,
+      offset,
+      start: request.query.start ? String(request.query.start) : undefined,
+      end: request.query.end ? String(request.query.end) : undefined,
+    });
+    return { activityId: activity.id, samples: result.rows, total: result.total, limit, offset, fields: selected };
   });
 
   app.get('/api/activities/:id/averages', async (request, reply) => {
-    const activity = ownedActivity(request, Number(request.params.id));
+    const activity = services.activities.getForUser(request.user.userId, Number(request.params.id));
     if (!activity) return reply.code(404).send({ error: 'not_found' });
-    const clauses = ['activity_id = ?'];
-    const params = [activity.id];
-    if (request.query.start) {
-      clauses.push('t >= ?');
-      params.push(String(request.query.start));
-    }
-    if (request.query.end) {
-      clauses.push('t <= ?');
-      params.push(String(request.query.end));
-    }
-    const agg = db
-      .prepare(
-        `SELECT COUNT(*) AS sample_count, AVG(hr_bpm) AS avg_hr, MAX(hr_bpm) AS max_hr,
-                AVG(speed_mps) AS avg_speed, MAX(speed_mps) AS max_speed,
-                AVG(cadence) AS avg_cadence, AVG(power_w) AS avg_power,
-                MIN(t) AS first_t, MAX(t) AS last_t
-           FROM samples WHERE ${clauses.join(' AND ')}`,
-      )
-      .get(...params);
+    const agg = services.samples.getAveragesForActivity(activity, {
+      start: request.query.start ? String(request.query.start) : undefined,
+      end: request.query.end ? String(request.query.end) : undefined,
+    });
     return {
       activityId: activity.id,
       parseStatus: activity.parse_status,
@@ -214,9 +175,9 @@ export function buildApp({
   });
 
   app.get('/api/activities/:id/raw', async (request, reply) => {
-    const activity = ownedActivity(request, Number(request.params.id));
+    const activity = services.activities.getForUser(request.user.userId, Number(request.params.id));
     if (!activity) return reply.code(404).send({ error: 'not_found' });
-    const filePath = join(uploadsRoot, activity.file_path);
+    const filePath = services.samples.getRawFilePath(activity);
     if (!existsSync(filePath)) return reply.code(404).send({ error: 'file_missing' });
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename="${activity.source_filename.replace(/"/g, '')}"`);

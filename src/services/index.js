@@ -1,0 +1,13 @@
+import { createUserService } from './users.js';
+import { createActivityService } from './activities.js';
+import { createSampleService } from './samples.js';
+
+export function createServices({ db, uploadsRoot }) {
+  return {
+    users: createUserService({ db }),
+    activities: createActivityService({ db, uploadsRoot }),
+    samples: createSampleService({ db, uploadsRoot }),
+  };
+}
+
+export { MAX_FILE_BYTES, ALLOWED_FORMATS } from './activities.js';
