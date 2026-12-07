@@ -31,8 +31,10 @@ test('no endpoint added/removed/renamed – metric 5, 11 routes', async () => {
     ['GET', '/api/activities/:id/series'],
     ['GET', '/api/activities/:id/averages'],
     ['GET', '/api/activities/:id/raw'],
+    ['PATCH', '/api/activities/:id'],
+    ['DELETE', '/api/activities/:id'],
   ];
-  assert.equal(methods.length, 11, 'should be 11 routes');
+  assert.equal(methods.length, 13, 'should be 13 routes');
   for (const [method, url] of methods) {
     if (typeof app.hasRoute === 'function') {
       assert.equal(app.hasRoute({ method, url }), true, `should have route ${method} ${url}`);

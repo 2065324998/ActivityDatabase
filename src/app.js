@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { openDb } from './db.js';
 import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
 import { createServices, MAX_FILE_BYTES } from './services/index.js';
+import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout } from './ui/templates.js';
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
 
@@ -15,6 +16,122 @@ function parseLimit(value, fallback, max) {
 
 function warn(...args) {
   console.warn('[activity-database]', ...args);
+}
+
+function getPath(url) {
+  if (!url) return '/';
+  const idx = url.indexOf('?');
+  return idx === -1 ? url : url.slice(0, idx);
+}
+
+function isApiPath(path) {
+  return path.startsWith('/api/');
+}
+
+function isPublicPath(path) {
+  return (
+    path === '/' ||
+    path === '/register' ||
+    path === '/login' ||
+    path === '/logout' ||
+    path.startsWith('/api/health') ||
+    path === '/api/auth/register' ||
+    path === '/api/auth/login'
+  );
+}
+
+function wantsHtml(request) {
+  const accept = String(request.headers.accept || '');
+  return accept.includes('text/html');
+}
+
+function parseMultipartBody(buf, boundaryStr) {
+  const fields = {};
+  const files = [];
+  if (!buf || !boundaryStr) return { fields, files };
+  // strip quotes from boundary
+  let boundary = boundaryStr.trim();
+  if (boundary.startsWith('"') && boundary.endsWith('"')) boundary = boundary.slice(1, -1);
+  const boundaryBuf = Buffer.from('--' + boundary);
+  const endBoundaryBuf = Buffer.from('--' + boundary + '--');
+
+  let offset = 0;
+  let idx = buf.indexOf(boundaryBuf);
+  if (idx === -1) return { fields, files };
+  offset = idx + boundaryBuf.length;
+
+  while (offset < buf.length) {
+    // skip CRLF after boundary
+    if (buf[offset] === 13 && buf[offset + 1] === 10) offset += 2;
+    else if (buf[offset] === 10) offset += 1;
+
+    // Check if this is the end boundary
+    if (offset >= 2 && buf.subarray(offset - 2, offset).toString() === '--') {
+      // previous was --
+      // actually check if we already hit endBoundary
+    }
+
+    const headerEnd = buf.indexOf(Buffer.from('\r\n\r\n'), offset);
+    if (headerEnd === -1) break;
+    const headerBuf = buf.subarray(offset, headerEnd);
+    const headerStr = headerBuf.toString('utf8');
+    const dispMatch = /Content-Disposition:\s*form-data;\s*name="([^"]+)"(?:;\s*filename="([^"]+)")?/i.exec(headerStr);
+    const name = dispMatch ? dispMatch[1] : null;
+    const filename = dispMatch ? dispMatch[2] : null;
+    offset = headerEnd + 4;
+
+    const nextBoundaryIdx = buf.indexOf(boundaryBuf, offset);
+    const nextEndIdx = buf.indexOf(endBoundaryBuf, offset);
+
+    let nextIdx = -1;
+    let isEnd = false;
+    if (nextBoundaryIdx === -1 && nextEndIdx === -1) {
+      break;
+    } else if (nextBoundaryIdx === -1) {
+      nextIdx = nextEndIdx;
+      isEnd = true;
+    } else if (nextEndIdx === -1) {
+      nextIdx = nextBoundaryIdx;
+    } else {
+      if (nextEndIdx <= nextBoundaryIdx) {
+        nextIdx = nextEndIdx;
+        isEnd = true;
+      } else {
+        nextIdx = nextBoundaryIdx;
+      }
+    }
+
+    let contentEnd = nextIdx;
+    if (contentEnd >= 2 && buf[contentEnd - 2] === 13 && buf[contentEnd - 1] === 10) contentEnd -= 2;
+
+    const contentBuf = buf.subarray(offset, contentEnd);
+
+    if (filename != null && name) {
+      files.push({ fieldname: name, filename, buffer: contentBuf });
+    } else if (name) {
+      fields[name] = contentBuf.toString('utf8');
+    }
+
+    offset = nextIdx + boundaryBuf.length;
+    if (isEnd) {
+      break;
+    }
+    // If after boundary we have '--' (end), break
+    if (offset < buf.length && buf[offset] === 45 && buf[offset + 1] === 45) {
+      break;
+    }
+  }
+
+  return { fields, files };
+}
+
+function extractBoundary(contentType) {
+  if (!contentType) return null;
+  const m = /boundary=([^;]+)/i.exec(contentType);
+  if (!m) return null;
+  let b = m[1].trim();
+  if (b.startsWith('"') && b.endsWith('"')) b = b.slice(1, -1);
+  return b;
 }
 
 export function buildApp({
@@ -36,19 +153,46 @@ export function buildApp({
     done(null, body);
   });
 
+  // urlencoded forms for UI
+  app.addContentTypeParser(/^application\/x-www-form-urlencoded/, { parseAs: 'string' }, (_req, body, done) => {
+    try {
+      const usp = new URLSearchParams(String(body || ''));
+      const obj = {};
+      for (const [k, v] of usp) obj[k] = v;
+      done(null, obj);
+    } catch (e) {
+      done(e);
+    }
+  });
+
+  app.addContentTypeParser(/^multipart\/form-data/, { parseAs: 'buffer' }, (_req, body, done) => {
+    done(null, body);
+  });
+
+  // Existing health endpoint public
   app.get('/api/health', async () => ({ ok: true, service: 'activity-database' }));
 
-  const publicAuth = (url) => url.startsWith('/api/health') || url === '/api/auth/register' || url === '/api/auth/login';
-
+  // Auth hook: ownership-checked APIs remain JSON 401; HTML routes redirect to /login
   app.addHook('onRequest', async (request, reply) => {
-    if (publicAuth(request.url)) return;
+    const path = getPath(request.url);
+    if (isPublicPath(path)) return;
     const session = readSession(sessionKey, request.headers.cookie);
     if (!session) {
+      if (isApiPath(path)) {
+        reply.code(401).send({ error: 'login_required' });
+        return reply;
+      }
+      if (wantsHtml(request)) {
+        reply.code(302).header('Location', '/login').send('');
+        return reply;
+      }
       reply.code(401).send({ error: 'login_required' });
       return reply;
     }
     request.user = session;
   });
+
+  // --- Existing API routes unchanged ---
 
   app.post('/api/auth/register', async (request, reply) => {
     const { email, password } = request.body ?? {};
@@ -182,6 +326,267 @@ export function buildApp({
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename="${activity.source_filename.replace(/"/g, '')}"`);
     return reply.send(createReadStream(filePath));
+  });
+
+  // --- New JSON endpoints: PATCH and DELETE with ownership ---
+
+  app.patch('/api/activities/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    const existing = services.activities.getForUser(request.user.userId, id);
+    if (!existing) return reply.code(404).send({ error: 'not_found' });
+    const { type, started_at, startedAt } = request.body ?? {};
+    const startVal = started_at !== undefined ? started_at : startedAt;
+    try {
+      const patch = {};
+      if (type !== undefined) patch.type = type;
+      if (startVal !== undefined) patch.startedAt = startVal;
+      const updated = services.activities.updateForUser(request.user.userId, id, patch);
+      if (!updated) return reply.code(404).send({ error: 'not_found' });
+      return { ok: true, activity: updated };
+    } catch (err) {
+      const msg = err.message || 'invalid';
+      const status = err.status || 400;
+      if (msg === 'invalid_type' || msg === 'invalid_started_at') {
+        return reply.code(status).send({ error: msg });
+      }
+      return reply.code(status).send({ error: msg });
+    }
+  });
+
+  app.delete('/api/activities/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    const existing = services.activities.getForUser(request.user.userId, id);
+    if (!existing) return reply.code(404).send({ error: 'not_found' });
+    const ok = services.activities.deleteForUser(request.user.userId, id);
+    if (!ok) return reply.code(404).send({ error: 'not_found' });
+    return { ok: true };
+  });
+
+  // --- UI routes ---
+
+  // Helper to get user object for UI (email)
+  function uiUser(request) {
+    if (!request.user) {
+      const sess = readSession(sessionKey, request.headers.cookie);
+      if (!sess) return null;
+      const row = services.users.getById(sess.userId);
+      return row || { id: sess.userId };
+    }
+    const row = services.users.getById(request.user.userId);
+    return row || { id: request.user.userId };
+  }
+
+  app.get('/', async (request, reply) => {
+    const sess = readSession(sessionKey, request.headers.cookie);
+    if (sess) {
+      reply.code(302).header('Location', '/activities').send('');
+    } else {
+      reply.code(302).header('Location', '/login').send('');
+    }
+  });
+
+  app.get('/register', async (request, reply) => {
+    const sess = readSession(sessionKey, request.headers.cookie);
+    if (sess) {
+      return reply.code(302).header('Location', '/activities').send('');
+    }
+    reply.type('text/html').send(registerPage({}));
+  });
+
+  app.post('/register', async (request, reply) => {
+    const body = request.body ?? {};
+    const email = String(body.email || '').trim();
+    const password = String(body.password || '');
+    if (!isValidEmail(email)) {
+      return reply.type('text/html').code(200).send(registerPage({ error: 'Invalid email' }));
+    }
+    if (password.length < 10) {
+      return reply.type('text/html').code(200).send(registerPage({ error: 'Password too short (min 10)' }));
+    }
+    try {
+      const normalized = email.toLowerCase();
+      const user = services.users.register({ email: normalized, password });
+      const token = signSession(sessionKey, { userId: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 });
+      reply.header('Set-Cookie', sessionCookie(token));
+      return reply.code(302).header('Location', '/activities').send('');
+    } catch {
+      return reply.type('text/html').code(200).send(registerPage({ error: 'Email already taken' }));
+    }
+  });
+
+  app.get('/login', async (request, reply) => {
+    const sess = readSession(sessionKey, request.headers.cookie);
+    if (sess) {
+      return reply.code(302).header('Location', '/activities').send('');
+    }
+    reply.type('text/html').send(loginPage({}));
+  });
+
+  app.post('/login', async (request, reply) => {
+    const body = request.body ?? {};
+    const email = String(body.email || '').trim();
+    const password = String(body.password || '');
+    const user = services.users.login({ email: email.toLowerCase(), password });
+    if (!user) {
+      return reply.type('text/html').code(200).send(loginPage({ error: 'Invalid credentials' }));
+    }
+    const token = signSession(sessionKey, { userId: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 });
+    reply.header('Set-Cookie', sessionCookie(token));
+    return reply.code(302).header('Location', '/activities').send('');
+  });
+
+  // UI logout via POST /logout and also via /api/auth/logout already exists
+  app.post('/logout', async (request, reply) => {
+    reply.header('Set-Cookie', expiredCookie());
+    return reply.code(302).header('Location', '/login').send('');
+  });
+
+  app.get('/activities', async (request, reply) => {
+    // auth already checked via hook for non-public? Actually /activities not public, so hook ensures session
+    const user = uiUser(request);
+    const { type, from, to } = request.query || {};
+    const limit = parseLimit(request.query.limit, 100, 1000);
+    const offset = Math.max(0, Math.floor(Number(request.query.offset) || 0));
+    const result = services.activities.listForUser(request.user.userId, {
+      type: type ? String(type) : undefined,
+      from: from ? String(from) : undefined,
+      to: to ? String(to) : undefined,
+      limit,
+      offset,
+    });
+    reply.type('text/html').send(
+      listPage({
+        activities: result.rows,
+        query: { type: type ? String(type) : '', from: from ? String(from) : '', to: to ? String(to) : '' },
+        total: result.total,
+        user,
+      }),
+    );
+  });
+
+  app.get('/activities/upload', async (request, reply) => {
+    const user = uiUser(request);
+    reply.type('text/html').send(uploadPage({ user }));
+  });
+
+  app.post('/activities/upload', async (request, reply) => {
+    const user = uiUser(request);
+    const contentType = request.headers['content-type'] || '';
+    let fields = {};
+    let files = [];
+    let buffer = null;
+    let filename = null;
+    let type = undefined;
+    let startedAt = undefined;
+
+    if (contentType.startsWith('multipart/form-data')) {
+      const boundary = extractBoundary(contentType);
+      const bodyBuf = Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body || []);
+      const parsed = parseMultipartBody(bodyBuf, boundary);
+      fields = parsed.fields;
+      files = parsed.files;
+      const fileObj = files.find((f) => f.filename) || files[0];
+      if (fileObj) {
+        buffer = fileObj.buffer;
+        filename = fileObj.filename;
+      }
+      type = fields.type;
+      startedAt = fields.started_at || fields.startedAt;
+    } else if (Buffer.isBuffer(request.body)) {
+      // fallback octet-stream with query filename
+      buffer = request.body;
+      filename = String(request.query?.filename || '');
+      type = request.query?.type ? String(request.query.type) : undefined;
+      startedAt = request.query?.startedAt ? String(request.query.startedAt) : undefined;
+    } else {
+      // urlencoded unlikely for upload
+      const body = request.body ?? {};
+      buffer = body.file ? Buffer.from(body.file) : null;
+      filename = body.filename || '';
+    }
+
+    if (!filename) {
+      return reply.type('text/html').code(400).send(uploadPage({ error: 'Filename required', user }));
+    }
+    if (!buffer) {
+      return reply.type('text/html').code(400).send(uploadPage({ error: 'File required', user }));
+    }
+    if (buffer.length > MAX_FILE_BYTES) {
+      return reply.type('text/html').code(413).send(uploadPage({ error: 'File too large', user }));
+    }
+
+    try {
+      const activity = services.activities.uploadForUser(request.user.userId, {
+        filename,
+        buffer,
+        type,
+        startedAt,
+      });
+      return reply.code(302).header('Location', `/activities/${activity.id}`).send('');
+    } catch (err) {
+      const status = err.status || 422;
+      const msg = err.message || 'unprocessable_file';
+      // For UI, show error page with same status
+      return reply.type('text/html').code(status).send(uploadPage({ error: msg, user }));
+    }
+  });
+
+  app.get('/activities/:id', async (request, reply) => {
+    const user = uiUser(request);
+    const id = Number(request.params.id);
+    const activity = services.activities.getForUser(request.user.userId, id);
+    if (!activity) {
+      return reply.type('text/html').code(404).send(notFoundPage({ user }));
+    }
+    const seriesResult = services.samples.getSeriesForActivity(activity, { limit: 1000, offset: 0 });
+    const avg = services.samples.getAveragesForActivity(activity, {});
+    reply.type('text/html').send(detailPage({ activity, averages: avg, series: seriesResult.rows, user }));
+  });
+
+  app.post('/activities/:id/edit', async (request, reply) => {
+    const user = uiUser(request);
+    const id = Number(request.params.id);
+    const existing = services.activities.getForUser(request.user.userId, id);
+    if (!existing) {
+      return reply.type('text/html').code(404).send(notFoundPage({ user }));
+    }
+    const body = request.body ?? {};
+    const type = body.type;
+    const started_at = body.started_at || body.startedAt;
+
+    try {
+      const patch = {};
+      if (type !== undefined) patch.type = type;
+      if (started_at !== undefined) patch.startedAt = started_at;
+      const updated = services.activities.updateForUser(request.user.userId, id, patch);
+      if (!updated) {
+        return reply.type('text/html').code(404).send(notFoundPage({ user }));
+      }
+      return reply.code(302).header('Location', `/activities/${id}`).send('');
+    } catch (err) {
+      const status = err.status || 400;
+      const msg = err.message || 'invalid';
+      if (msg === 'invalid_type' || msg === 'invalid_started_at') {
+        const seriesResult = services.samples.getSeriesForActivity(existing, { limit: 1000, offset: 0 });
+        const avg = services.samples.getAveragesForActivity(existing, {});
+        return reply.type('text/html').code(status).send(detailPage({ activity: existing, averages: avg, series: seriesResult.rows, user, error: msg }));
+      }
+      return reply.type('text/html').code(status).send(detailPage({ activity: existing, averages: {}, series: [], user, error: msg }));
+    }
+  });
+
+  app.post('/activities/:id/delete', async (request, reply) => {
+    const user = uiUser(request);
+    const id = Number(request.params.id);
+    const existing = services.activities.getForUser(request.user.userId, id);
+    if (!existing) {
+      return reply.type('text/html').code(404).send(notFoundPage({ user }));
+    }
+    const ok = services.activities.deleteForUser(request.user.userId, id);
+    if (!ok) {
+      return reply.type('text/html').code(404).send(notFoundPage({ user }));
+    }
+    return reply.code(302).header('Location', '/activities').send('');
   });
 
   app.addHook('onClose', async () => {
