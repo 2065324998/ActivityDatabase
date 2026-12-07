@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { openDb } from './db.js';
 import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
 import { createServices } from './services/index.js';
+import { UNAVAILABLE_REASON } from './services/health.js';
 import { MAX_FILE_BYTES } from './constants.js';
 import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout } from './ui/templates.js';
 
@@ -170,8 +171,15 @@ export function buildApp({
     done(null, body);
   });
 
-  // Existing health endpoint public
-  app.get('/api/health', async () => ({ ok: true, service: 'activity-database' }));
+  // Health endpoint public: proves the database answers with one cheap read-only query
+  app.get('/api/health', async (_request, reply) => {
+    try {
+      const { queryTimeMs } = services.health.ping();
+      return reply.code(200).send({ ok: true, status: 'up', queryTimeMs, service: 'activity-database' });
+    } catch {
+      return reply.code(503).send({ ok: false, status: 'down', reason: UNAVAILABLE_REASON });
+    }
+  });
 
   // Auth hook: ownership-checked APIs remain JSON 401; HTML routes redirect to /login
   app.addHook('onRequest', async (request, reply) => {
@@ -591,7 +599,11 @@ export function buildApp({
   });
 
   app.addHook('onClose', async () => {
-    db.close();
+    try {
+      db.close();
+    } catch {
+      // Already closed (e.g. a test closed it to simulate an outage).
+    }
   });
 
   return { app, db };
