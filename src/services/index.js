@@ -10,4 +10,4 @@ export function createServices({ db, uploadsRoot }) {
   };
 }
 
-export { MAX_FILE_BYTES, ALLOWED_FORMATS } from './activities.js';
+export { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
