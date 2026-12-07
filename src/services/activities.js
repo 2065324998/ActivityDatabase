@@ -1,7 +1,8 @@
 import { mkdirSync, unlinkSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parseTrackpoints, normalizeActivityType, formatFromFilename, computeStatsFromSamples } from '../gpx.js';
-import { inspectFit, parseFit } from '../fit.js';
+import { formatFromFilename, normalizeActivityType } from '../gpx.js';
+import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
+import { parseActivityBuffer } from '../ingest.js';
 
 const KNOWN_TYPE_TOKENS = new Set([
   'run', 'running', 'jog',
@@ -17,8 +18,7 @@ function isKnownTypeToken(raw) {
   return KNOWN_TYPE_TOKENS.has(String(raw || '').trim().toLowerCase());
 }
 
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const ALLOWED_FORMATS = ['gpx', 'fit', 'tcx'];
+export { MAX_FILE_BYTES, ALLOWED_FORMATS };
 
 function throwWithStatus(message, status) {
   throw Object.assign(new Error(message), { status });
@@ -27,6 +27,8 @@ function throwWithStatus(message, status) {
 /**
  * Parse phase – runs BEFORE any DB transaction, so we never hold
  * the write lock during slow parsing.
+ * Delegates to shared pure helper parseActivityBuffer in src/ingest.js (G3)
+ * plus service-level safeName check. Preserves error bodies identical to before.
  */
 function parseBuffer({ filename, buffer, type, startedAt }) {
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer);
@@ -38,59 +40,12 @@ function parseBuffer({ filename, buffer, type, startedAt }) {
   if (!safeName || safeName !== String(filename).trim()) {
     throwWithStatus('invalid_filename', 422);
   }
-
-  let samples = [];
-  let parseStatus = 'parsed';
-  let distanceM = null;
-  let durationS = null;
-
-  if (format === 'fit') {
-    try {
-      inspectFit(buffer);
-    } catch (err) {
-      throwWithStatus(err.message, 422);
-    }
-    let parsed;
-    try {
-      parsed = parseFit(buffer);
-    } catch (err) {
-      throwWithStatus(err.message, 422);
-    }
-    samples = parsed.samples;
-    if (samples.length > 0) {
-      const stats = computeStatsFromSamples(samples);
-      distanceM = stats.distanceM ?? parsed.distanceM ?? null;
-      durationS = stats.durationS ?? parsed.durationS ?? null;
-    } else {
-      distanceM = null;
-      durationS = null;
-    }
-    parseStatus = parsed.parseStatus;
-  } else {
-    let parsed;
-    try {
-      parsed = parseTrackpoints(buffer.toString('utf8'), format);
-    } catch (err) {
-      throwWithStatus(err.message, 422);
-    }
-    samples = parsed.samples;
-    distanceM = parsed.distanceM;
-    durationS = parsed.durationS;
-    parseStatus = samples.length === 0 ? 'empty' : 'parsed';
-  }
-
-  const normalizedType = normalizeActivityType(type);
-
+  // Delegate core parsing to shared helper (includes empty, too_large, unsupported checks again but same messages)
+  const parsed = parseActivityBuffer({ filename, buffer, type, startedAt });
   return {
-    samples,
-    parseStatus,
-    distanceM,
-    durationS,
-    format,
+    ...parsed,
     safeName,
-    normalizedType,
     fileSize: buffer.length,
-    startedAt: startedAt || null,
   };
 }
 
