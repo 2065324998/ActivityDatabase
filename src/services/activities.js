@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { formatFromFilename, normalizeActivityType } from '../gpx.js';
 import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
 import { parseActivityBuffer } from '../ingest.js';
+import { timed } from './dbStats.js';
 
 const KNOWN_TYPE_TOKENS = new Set([
   'run', 'running', 'jog',
@@ -54,39 +55,44 @@ export function createActivityService({ db, uploadsRoot }) {
 
   return {
     listForUser(userId, { type, from, to, limit, offset } = {}) {
-      const l = limit != null ? limit : 100;
-      const o = offset != null ? offset : 0;
-      const clauses = ['user_id = ?'];
-      const params = [userId];
-      if (type) {
-        clauses.push('type = ?');
-        params.push(String(type).toLowerCase());
-      }
-      if (from) {
-        clauses.push('started_at >= ?');
-        params.push(String(from));
-      }
-      if (to) {
-        clauses.push('started_at <= ?');
-        params.push(String(to));
-      }
-      const rows = db
-        .prepare(
-          `SELECT * FROM activities WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(started_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`,
-        )
-        .all(...params, l, o);
-      const total = db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${clauses.join(' AND ')}`).get(...params).n;
-      return { rows, total };
+      return timed('activity-list', () => {
+        const l = limit != null ? limit : 100;
+        const o = offset != null ? offset : 0;
+        const clauses = ['user_id = ?'];
+        const params = [userId];
+        if (type) {
+          clauses.push('type = ?');
+          params.push(String(type).toLowerCase());
+        }
+        if (from) {
+          clauses.push('started_at >= ?');
+          params.push(String(from));
+        }
+        if (to) {
+          clauses.push('started_at <= ?');
+          params.push(String(to));
+        }
+        const rows = db
+          .prepare(
+            `SELECT * FROM activities WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(started_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`,
+          )
+          .all(...params, l, o);
+        const total = db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${clauses.join(' AND ')}`).get(...params).n;
+        return { rows, total };
+      });
     },
 
     getForUser(userId, id) {
-      const row = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
-      return row;
+      return timed('activity-detail', () => {
+        const row = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+        return row;
+      });
     },
 
     updateForUser(userId, id, { type, startedAt } = {}) {
-      const existing = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
-      if (!existing) return null;
+      return timed('activity-update', () => {
+        const existing = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+        if (!existing) return null;
 
       let newType = existing.type;
       let newStartedAt = existing.started_at;
@@ -121,136 +127,145 @@ export function createActivityService({ db, uploadsRoot }) {
         id,
         userId,
       );
-      const updated = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
-      return updated;
+        const updated = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+        return updated;
+      });
     },
 
     deleteForUser(userId, id) {
-      db.exec('BEGIN IMMEDIATE');
-      let found = false;
-      try {
-        const existing = db.prepare('SELECT id FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
-        if (!existing) {
-          found = false;
-        } else {
-          found = true;
-          db.prepare('DELETE FROM samples WHERE activity_id = ?').run(id);
-          db.prepare('DELETE FROM activities WHERE id = ? AND user_id = ?').run(id, userId);
-        }
-        db.exec('COMMIT');
-      } catch (err) {
+      return timed('activity-delete', () => {
+        db.exec('BEGIN IMMEDIATE');
+        let found = false;
         try {
-          db.exec('ROLLBACK');
-        } catch {
-          // already out
-        }
-        throw err;
-      }
-
-      if (found) {
-        const dir = resolve(uploadsRootResolved, String(id));
-        if (existsSync(dir)) {
+          const existing = db.prepare('SELECT id FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+          if (!existing) {
+            found = false;
+          } else {
+            found = true;
+            db.prepare('DELETE FROM samples WHERE activity_id = ?').run(id);
+            db.prepare('DELETE FROM activities WHERE id = ? AND user_id = ?').run(id, userId);
+          }
+          db.exec('COMMIT');
+        } catch (err) {
           try {
-            rmSync(dir, { recursive: true, force: true });
-          } catch (e) {
-            // best-effort after commit, log warning but row already gone
-            console.warn('[activity-database] failed to remove upload dir', dir, e?.message || e);
+            db.exec('ROLLBACK');
+          } catch {
+            // already out
+          }
+          throw err;
+        }
+
+        if (found) {
+          const dir = resolve(uploadsRootResolved, String(id));
+          if (existsSync(dir)) {
+            try {
+              rmSync(dir, { recursive: true, force: true });
+            } catch (e) {
+              // best-effort after commit, log warning but row already gone
+              console.warn('[activity-database] failed to remove upload dir', dir, e?.message || e);
+            }
           }
         }
-      }
 
-      return found;
+        return found;
+      });
     },
 
     uploadForUser(userId, { filename, buffer, type, startedAt }) {
-      // --- Parse before BEGIN (Architecture review flag 1) ---
-      const parsed = parseBuffer({ filename, buffer, type, startedAt });
+      // Service-time stat: covers parse plus file write plus inserts,
+      // not database time alone.
+      return timed('activity-insert', () => {
+        // --- Parse before BEGIN (Architecture review flag 1) ---
+        const parsed = parseBuffer({ filename, buffer, type, startedAt });
 
-      const insert = db.prepare(
-        `INSERT INTO activities
+        const insert = db.prepare(
+          `INSERT INTO activities
           (user_id, type, source_filename, format, file_path, file_size, started_at, parse_status, sample_count, duration_s, distance_m)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      const insertSample = db.prepare(
-        `INSERT INTO samples
+        );
+        const insertSample = db.prepare(
+          `INSERT INTO samples
           (activity_id, seq, t, elapsed_s, lat, lon, ele_m, hr_bpm, speed_mps, cadence, power_w)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-
-      let activityId = null;
-      let filePath = null;
-      let relativePath = '';
-
-      // --- Single transaction location (guardrail 2) ---
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const info = insert.run(
-          userId,
-          parsed.normalizedType,
-          parsed.safeName,
-          parsed.format,
-          '',
-          parsed.fileSize,
-          parsed.startedAt,
-          parsed.parseStatus,
-          parsed.samples.length,
-          parsed.durationS,
-          parsed.distanceM,
         );
-        activityId = Number(info.lastInsertRowid);
-        const dir = resolve(uploadsRootResolved, String(activityId));
-        mkdirSync(dir, { recursive: true });
-        filePath = join(dir, parsed.safeName);
-        // Write file inside transaction block so failure triggers rollback+cleanup
-        writeFileSync(filePath, Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer));
-        relativePath = `${activityId}/${parsed.safeName}`;
-        db.prepare('UPDATE activities SET file_path = ? WHERE id = ?').run(relativePath, activityId);
-        for (const s of parsed.samples) {
-          insertSample.run(
-            activityId,
-            s.seq,
-            s.t,
-            s.elapsed_s,
-            s.lat,
-            s.lon,
-            s.ele_m,
-            s.hr_bpm,
-            s.speed_mps,
-            s.cadence,
-            s.power_w,
-          );
-        }
-        db.exec('COMMIT');
-      } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // Already out of a transaction
-        }
-        if (filePath) {
-          try {
-            unlinkSync(filePath);
-          } catch {
-            // Best-effort cleanup
-          }
-        }
-        throw err;
-      }
 
-      return {
-        id: activityId,
-        user_id: userId,
-        type: parsed.normalizedType,
-        source_filename: parsed.safeName,
-        format: parsed.format,
-        file_path: relativePath,
-        file_size: parsed.fileSize,
-        started_at: parsed.startedAt,
-        parse_status: parsed.parseStatus,
-        sample_count: parsed.samples.length,
-        duration_s: parsed.durationS,
-        distance_m: parsed.distanceM,
-      };
+        let activityId = null;
+        let filePath = null;
+        let relativePath = '';
+
+        // --- Single transaction location (guardrail 2) ---
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const info = insert.run(
+            userId,
+            parsed.normalizedType,
+            parsed.safeName,
+            parsed.format,
+            '',
+            parsed.fileSize,
+            parsed.startedAt,
+            parsed.parseStatus,
+            parsed.samples.length,
+            parsed.durationS,
+            parsed.distanceM,
+          );
+          activityId = Number(info.lastInsertRowid);
+          const dir = resolve(uploadsRootResolved, String(activityId));
+          mkdirSync(dir, { recursive: true });
+          filePath = join(dir, parsed.safeName);
+          // Write file inside transaction block so failure triggers rollback+cleanup
+          writeFileSync(filePath, Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer));
+          relativePath = `${activityId}/${parsed.safeName}`;
+          db.prepare('UPDATE activities SET file_path = ? WHERE id = ?').run(relativePath, activityId);
+          timed('sample-insert', () => {
+            for (const s of parsed.samples) {
+              insertSample.run(
+                activityId,
+                s.seq,
+                s.t,
+                s.elapsed_s,
+                s.lat,
+                s.lon,
+                s.ele_m,
+                s.hr_bpm,
+                s.speed_mps,
+                s.cadence,
+                s.power_w,
+              );
+            }
+          });
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // Already out of a transaction
+          }
+          if (filePath) {
+            try {
+              unlinkSync(filePath);
+            } catch {
+              // Best-effort cleanup
+            }
+          }
+          throw err;
+        }
+
+        return {
+          id: activityId,
+          user_id: userId,
+          type: parsed.normalizedType,
+          source_filename: parsed.safeName,
+          format: parsed.format,
+          file_path: relativePath,
+          file_size: parsed.fileSize,
+          started_at: parsed.startedAt,
+          parse_status: parsed.parseStatus,
+          sample_count: parsed.samples.length,
+          duration_s: parsed.durationS,
+          distance_m: parsed.distanceM,
+        };
+      });
     },
   };
 }

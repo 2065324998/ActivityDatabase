@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { openDb } from './db.js';
 import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
 import { createServices } from './services/index.js';
+import { getStats } from './services/dbStats.js';
 import { MAX_FILE_BYTES } from './constants.js';
 import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout } from './ui/templates.js';
 
@@ -362,6 +363,12 @@ export function buildApp({
     if (!ok) return reply.code(404).send({ error: 'not_found' });
     return { ok: true };
   });
+
+  // Per-operation service timing (aggregate numbers only: no SQL, ids,
+  // emails or activity data). Behind the existing auth hook, so anonymous
+  // calls get 401 before reaching this handler. Reads getStats(), never
+  // the database, so route-to-service ownership stays intact.
+  app.get('/api/stats/db', async () => ({ stats: getStats() }));
 
   // --- UI routes ---
 

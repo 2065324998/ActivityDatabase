@@ -33,8 +33,9 @@ test('no endpoint added/removed/renamed – metric 5, 11 routes', async () => {
     ['GET', '/api/activities/:id/raw'],
     ['PATCH', '/api/activities/:id'],
     ['DELETE', '/api/activities/:id'],
+    ['GET', '/api/stats/db'],
   ];
-  assert.equal(methods.length, 13, 'should be 13 routes');
+  assert.equal(methods.length, 14, 'should be 14 routes');
   for (const [method, url] of methods) {
     if (typeof app.hasRoute === 'function') {
       assert.equal(app.hasRoute({ method, url }), true, `should have route ${method} ${url}`);
@@ -44,7 +45,7 @@ test('no endpoint added/removed/renamed – metric 5, 11 routes', async () => {
   // Also check printRoutes contains key fragments (tree may split auth -> uth)
   const routesOutput = app.printRoutes();
   // At minimum health, register, me, activities, upload, series, averages, raw should appear
-  const mustContain = ['health', 'register', 'me', 'ctivities', 'upload', 'series', 'averages', 'raw'];
+  const mustContain = ['health', 'register', 'me', 'ctivities', 'upload', 'series', 'averages', 'raw', 'stats'];
   for (const frag of mustContain) {
     assert.ok(routesOutput.includes(frag), `routes output should include ${frag} – got ${routesOutput}`);
   }

@@ -32,6 +32,12 @@ tracked spike, not faked — see `docs/decisions.md` and
 - List/query: `GET /api/activities?type=&from=&to=&limit=&offset=`
   (`from`/`to` are ISO dates or timestamps compared against
   `started_at`).
+- Database stats: `GET /api/stats/db` (authenticated) returns
+  per-operation `{count,total,min,max,p50,p95,errors}` timing over a
+  rolling in-memory window (last 512 samples per operation, no table).
+  Values are service time, not pure database time: `activity-insert`
+  covers parse plus file write plus inserts, and `raw` only joins paths
+  so it stays near zero.
 
 ## Run it
 
