@@ -1,8 +1,22 @@
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { formatFromFilename } from '../gpx.js';
+import { formatFromFilename, normalizeActivityType } from '../gpx.js';
 import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
 import { parseActivityBuffer } from '../ingest.js';
+
+const KNOWN_TYPE_TOKENS = new Set([
+  'run', 'running', 'jog',
+  'ride', 'cycling', 'cycle', 'bike', 'biking',
+  'swim', 'swimming',
+  'walk', 'walking',
+  'hike', 'hiking',
+  'workout', 'training', 'strength',
+  'other',
+]);
+
+function isKnownTypeToken(raw) {
+  return KNOWN_TYPE_TOKENS.has(String(raw || '').trim().toLowerCase());
+}
 
 export { MAX_FILE_BYTES, ALLOWED_FORMATS };
 
@@ -68,6 +82,84 @@ export function createActivityService({ db, uploadsRoot }) {
     getForUser(userId, id) {
       const row = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
       return row;
+    },
+
+    updateForUser(userId, id, { type, startedAt } = {}) {
+      const existing = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+      if (!existing) return null;
+
+      let newType = existing.type;
+      let newStartedAt = existing.started_at;
+
+      if (type !== undefined) {
+        const raw = String(type);
+        if (raw.trim() === '') {
+          throwWithStatus('invalid_type', 400);
+        }
+        if (!isKnownTypeToken(raw)) {
+          throwWithStatus('invalid_type', 400);
+        }
+        newType = normalizeActivityType(raw);
+      }
+
+      if (startedAt !== undefined) {
+        if (startedAt === null || startedAt === '') {
+          newStartedAt = null;
+        } else {
+          const s = String(startedAt);
+          const ms = Date.parse(s);
+          if (!Number.isFinite(ms)) {
+            throwWithStatus('invalid_started_at', 400);
+          }
+          newStartedAt = new Date(ms).toISOString();
+        }
+      }
+
+      db.prepare('UPDATE activities SET type = ?, started_at = ? WHERE id = ? AND user_id = ?').run(
+        newType,
+        newStartedAt,
+        id,
+        userId,
+      );
+      const updated = db.prepare('SELECT * FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+      return updated;
+    },
+
+    deleteForUser(userId, id) {
+      db.exec('BEGIN IMMEDIATE');
+      let found = false;
+      try {
+        const existing = db.prepare('SELECT id FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+        if (!existing) {
+          found = false;
+        } else {
+          found = true;
+          db.prepare('DELETE FROM samples WHERE activity_id = ?').run(id);
+          db.prepare('DELETE FROM activities WHERE id = ? AND user_id = ?').run(id, userId);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // already out
+        }
+        throw err;
+      }
+
+      if (found) {
+        const dir = resolve(uploadsRootResolved, String(id));
+        if (existsSync(dir)) {
+          try {
+            rmSync(dir, { recursive: true, force: true });
+          } catch (e) {
+            // best-effort after commit, log warning but row already gone
+            console.warn('[activity-database] failed to remove upload dir', dir, e?.message || e);
+          }
+        }
+      }
+
+      return found;
     },
 
     uploadForUser(userId, { filename, buffer, type, startedAt }) {
