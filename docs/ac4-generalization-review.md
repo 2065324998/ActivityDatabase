@@ -230,3 +230,10 @@ List for human prioritization; each states why (risk/scope/dependency) and what 
 - AC-1 landed at `src/fit.js:203`, AC-2 landed at `src/services/index.js:5` explicitly stated.
 - No invented metrics; all claims traceable to filenames in codebase as it stands when item runs.
 - Report written before code edits per guardrail 1 (this file committed first in PR).
+
+## Post-review addition (AC-9, after this review landed)
+
+- `src/services/health.js` (new, 2 exports: `UNAVAILABLE_REASON`, `createHealthService`) — owns the
+  single read-only `SELECT 1` liveness probe used by `GET /api/health`. Wired as `health` in
+  `src/services/index.js` alongside `users`, `activities`, `samples`. Kept out of `src/app.js`
+  so the no-direct-DB-access gate still holds.
