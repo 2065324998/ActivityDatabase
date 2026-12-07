@@ -1,0 +1,62 @@
+{
+  "_note": "Hand-checked expected values for smoke/fixture.gpx. Do not generate this file from src/gpx.js or src/services/samples.js. Float fields compare with the tolerances below.",
+  "activityName": "smoke-check-ride.gpx",
+  "fileName": "smoke-check-ride.gpx",
+  "sampleCount": 3,
+  "durationS": 120,
+  "distanceM": 222.39,
+  "distanceTolerance": 1.0,
+  "floatTolerance": 0.02,
+  "series": [
+    {
+      "seq": 0,
+      "t": "2026-11-20T07:00:00.000Z",
+      "elapsed_s": 0,
+      "lat": 51.0,
+      "lon": 0.0,
+      "ele_m": 10,
+      "hr_bpm": 120,
+      "speed_mps": null,
+      "cadence": 80,
+      "power_w": null
+    },
+    {
+      "seq": 1,
+      "t": "2026-11-20T07:01:00.000Z",
+      "elapsed_s": 60,
+      "lat": 51.001,
+      "lon": 0.0,
+      "ele_m": 11,
+      "hr_bpm": 130,
+      "speed_mps": 1.85325,
+      "cadence": 82,
+      "power_w": null
+    },
+    {
+      "seq": 2,
+      "t": "2026-11-20T07:02:00.000Z",
+      "elapsed_s": 120,
+      "lat": 51.002,
+      "lon": 0.0,
+      "ele_m": 12,
+      "hr_bpm": 140,
+      "speed_mps": 1.85325,
+      "cadence": 84,
+      "power_w": null
+    }
+  ],
+  "averages": {
+    "sampleCount": 3,
+    "durationS": 120,
+    "distanceM": 222.39,
+    "avgHr": 130,
+    "maxHr": 140,
+    "avgSpeed": 1.85325,
+    "maxSpeed": 1.85325,
+    "avgCadence": 82,
+    "avgPower": null,
+    "parseStatus": "parsed",
+    "firstT": "2026-11-20T07:00:00.000Z",
+    "lastT": "2026-11-20T07:02:00.000Z"
+  }
+}
