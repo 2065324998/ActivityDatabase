@@ -54,6 +54,25 @@ startup and sessions do not survive a restart),
 `ACTIVITY_DB` (default `./data/activity.db`),
 `ACTIVITY_UPLOADS` (default `./data/uploads`).
 
+## Demo account (fresh installs)
+
+When the app starts on a database with no users, it creates a
+demo account and imports every activity file (`.gpx`, `.fit`,
+`.tcx`) in the repo's `raw_data/` folder through the same
+ingest path an upload uses, so `/activities` lists them with
+their series and averages straight after logging in.
+
+- Login with email `demo@example.com` and password
+  `demo-password`. These defaults are dummy data for local
+  exploration, not secrets. Override them with `DEMO_EMAIL`
+  and `DEMO_PASSWORD`.
+- It runs once: never on a database that already has a user,
+  and never twice. Set `ACTIVITY_SEED=0` to turn it off.
+- To add demo data, drop files into `raw_data/` before first
+  boot. Seed files are only read, never moved, changed or
+  deleted. An unparseable file is skipped with a warning
+  naming it while the other files still import.
+
 ## Test
 
 ```sh
