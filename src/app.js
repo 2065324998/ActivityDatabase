@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { openDb } from './db.js';
 import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
-import { createServices, MAX_FILE_BYTES } from './services/index.js';
+import { createServices } from './services/index.js';
+import { MAX_FILE_BYTES } from './constants.js';
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
 

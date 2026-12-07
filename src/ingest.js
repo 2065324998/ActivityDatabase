@@ -1,8 +1,8 @@
 import { parseTrackpoints, normalizeActivityType, formatFromFilename, computeStatsFromSamples } from './gpx.js';
 import { inspectFit, parseFit } from './fit.js';
+import { MAX_FILE_BYTES, ALLOWED_FORMATS } from './constants.js';
 
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const ALLOWED_FORMATS = ['gpx', 'fit', 'tcx'];
+export { MAX_FILE_BYTES, ALLOWED_FORMATS };
 
 /**
  * Pure parsing/validation helper – no DB, no file write, no transaction.

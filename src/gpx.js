@@ -26,10 +26,6 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-export function haversineMetersForTest(...args) {
-  return haversineMeters(...args);
-}
-
 export function computeStatsFromSamples(samples) {
   if (!samples || samples.length === 0) {
     return { distanceM: null, durationS: null };
