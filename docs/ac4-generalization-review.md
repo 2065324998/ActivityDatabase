@@ -28,11 +28,12 @@ Do not edit manually without re-running ls.
 ### `src/services/` (from `ls src/services/`)
 
 - `src/services/activities.js`
+- `src/services/dbStats.js` (added by AC-11: in-memory per-operation timing collector)
 - `src/services/index.js`
 - `src/services/samples.js`
 - `src/services/users.js`
 
-No other files present in `src/` at execution time. Count: 7 top-level files + 4 service files = 11 files total in `src/` tree.
+No other files present in `src/` at execution time. Count: 7 top-level files + 5 service files = 12 files total in `src/` tree.
 
 ## Landing state of dependencies
 
@@ -132,6 +133,14 @@ Note: after G1, re-export source changes to `../constants.js`.
 ### `src/services/users.js` — 1 export
 
 - `createUserService` — line 3
+
+### `src/services/dbStats.js` — 5 exports (2 const + 3 func, added by AC-11)
+
+- `MAX_SAMPLES_PER_OP` — const (rolling window cap, 512)
+- `DB_STAT_OPS` — const (fixed 11 operation keys)
+- `timed` — wraps a service call, records duration and error flag, rethrows
+- `getStats` — per-key `{count,total,min,max,p50,p95,errors}` aggregates
+- `resetStats` — clears rolling buffers (test isolation)
 
 **Total exports pre-generalization: 36** (1+9+4+4+6+4+0+3+3+1+1) counted directly from code.
 
