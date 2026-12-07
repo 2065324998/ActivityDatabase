@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "dev": "node src/server.js",
     "test": "node --test \"test/*.test.js\"",
+    "smoke": "node scripts/smoke.mjs",
     "health": "node scripts/health-agent.js"
   },
   "engines": {

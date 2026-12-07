@@ -60,6 +60,35 @@ startup and sessions do not survive a restart),
 npm test
 ```
 
+## Smoke test
+
+`npm run smoke` checks a running instance by its content, not just
+status codes. It registers (or signs in to) a dedicated smoke account,
+uploads the committed `smoke/fixture.gpx`, verifies the stored activity,
+its series and its averages against the hand-checked
+`smoke/expected.json`, verifies the `GET /activities` list page shows
+the activity's name, then deletes what it created. It prints one `SMOKE`
+summary line and exits non-zero as `SMOKE FAIL check=<name>` naming the
+first failing check, so a timer can run it periodically and act on a
+failure.
+
+```sh
+SMOKE_BASE_URL=http://127.0.0.1:3001 SMOKE_EMAIL=smoke@example.com \
+  SMOKE_PASSWORD='<long-random-value>' npm run smoke
+```
+
+With no `SMOKE_BASE_URL` it boots a fresh server on temp dirs instead.
+Credentials come only from `SMOKE_EMAIL` / `SMOKE_PASSWORD` and are never
+logged. Only the smoke account's own activities are touched. Run timers
+serially on one account: the full zero-activities `empty` check runs only
+in fresh-boot mode, while target-URL mode only verifies its own created
+id is gone. Syntax gate: `node --check scripts/smoke.mjs`.
+
+```sh
+# periodic example (cron, every 10 minutes)
+*/10 * * * * SMOKE_BASE_URL=http://127.0.0.1:3001 SMOKE_EMAIL=... SMOKE_PASSWORD=... /usr/bin/npm run smoke --prefix /opt/activity-database
+```
+
 ## Example (curl)
 
 ```sh
