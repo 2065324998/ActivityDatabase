@@ -17,8 +17,10 @@ function fmtNum(v, suffix) {
 export function activityCard(a) {
   const id = escapeHtml(a.id);
   const type = escapeHtml(a.type || 'unknown');
+  const fname = escapeHtml(a.source_filename || '');
   const started = fmtDate(a.started_at || a.created_at);
-  return `<article class="card"><h2 class="card-title"><a href="/activities/${id}">${type} <span class="card-id">#${id}</span></a></h2><dl class="card-stats"><div><dt>Date</dt><dd>${started}</dd></div><div><dt>Duration</dt><dd>${fmtNum(a.duration_s, 's')}</dd></div><div><dt>Distance</dt><dd>${fmtNum(a.distance_m, 'm')}</dd></div><div><dt>Samples</dt><dd>${escapeHtml(a.sample_count ?? '—')}</dd></div></dl></article>`;
+  const name = fname ? `<p class="card-file">${fname}</p>` : '';
+  return `<article class="card"><h2 class="card-title"><a href="/activities/${id}">${type} <span class="card-id">#${id}</span></a></h2>${name}<dl class="card-stats"><div><dt>Date</dt><dd>${started}</dd></div><div><dt>Duration</dt><dd>${fmtNum(a.duration_s, 's')}</dd></div><div><dt>Distance</dt><dd>${fmtNum(a.distance_m, 'm')}</dd></div><div><dt>Samples</dt><dd>${escapeHtml(a.sample_count ?? '—')}</dd></div></dl></article>`;
 }
 
 export function filterForm(q) {
