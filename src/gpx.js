@@ -6,8 +6,9 @@
 // <HeartRateBpm><Value>, <Cadence>, and extension Speed.
 // Limits, stated plainly: this is pattern extraction over well-formed
 // Garmin exports, not a general XML parser. It does not handle
-// CDATA, nested trkpt elements, or trackpoints split across
-// non-standard namespaces. Unparseable files are rejected by the
+// CDATA or nested trkpt elements. Namespace-prefixed twins of the
+// known tags (for example `<tcx:Trackpoint>`) are accepted.
+// Unparseable files are rejected by the
 // caller before anything is stored; a file with a <trk>/<trkseg>
 // wrapper but zero trackpoints yields zero samples, not an error,
 // so the caller can decide from parseStatus.
@@ -92,23 +93,23 @@ function parseGpxPoints(text) {
 
 function parseTcxPoints(text) {
   const points = [];
-  const re = /<Trackpoint>([\s\S]*?)<\/Trackpoint>/gi;
+  const re = /<(?:\w+:)?Trackpoint>([\s\S]*?)<\/(?:\w+:)?Trackpoint>/gi;
   let m;
   while ((m = re.exec(text)) !== null) {
     const block = m[1];
-    const lat = numIn(block, /<LatitudeDegrees>([^<]+)<\/LatitudeDegrees>/i);
-    const lon = numIn(block, /<LongitudeDegrees>([^<]+)<\/LongitudeDegrees>/i);
+    const lat = numIn(block, /<(?:\w+:)?LatitudeDegrees>([^<]+)<\/(?:\w+:)?LatitudeDegrees>/i);
+    const lon = numIn(block, /<(?:\w+:)?LongitudeDegrees>([^<]+)<\/(?:\w+:)?LongitudeDegrees>/i);
     if (lat == null || lon == null) continue;
-    const timeMatch = block.match(/<Time>([^<]+)<\/Time>/i);
+    const timeMatch = block.match(/<(?:\w+:)?Time>([^<]+)<\/(?:\w+:)?Time>/i);
     points.push({
       lat,
       lon,
-      ele_m: numIn(block, /<AltitudeMeters>([^<]+)<\/AltitudeMeters>/i),
+      ele_m: numIn(block, /<(?:\w+:)?AltitudeMeters>([^<]+)<\/(?:\w+:)?AltitudeMeters>/i),
       t: timeMatch ? timeMatch[1].trim() : null,
-      hr_bpm: numIn(block, /<HeartRateBpm>[\s\S]*?<Value>([^<]+)<\/Value>/i),
-      speed_mps: numIn(block, /<Speed>([^<]+)<\/Speed>/i),
-      cadence: numIn(block, /<Cadence>([^<]+)<\/Cadence>/i),
-      power_w: numIn(block, /<Watts>([^<]+)<\/Watts>/i),
+      hr_bpm: numIn(block, /<(?:\w+:)?HeartRateBpm>[\s\S]*?<(?:\w+:)?Value>([^<]+)<\/(?:\w+:)?Value>/i),
+      speed_mps: numIn(block, /<(?:\w+:)?Speed>([^<]+)<\/(?:\w+:)?Speed>/i),
+      cadence: numIn(block, /<(?:\w+:)?Cadence>([^<]+)<\/(?:\w+:)?Cadence>/i),
+      power_w: numIn(block, /<(?:\w+:)?Watts>([^<]+)<\/(?:\w+:)?Watts>/i),
     });
   }
   return points;
@@ -125,7 +126,10 @@ export function parseTrackpoints(text, format) {
   if (!text || !text.trim()) throw new Error('empty_file');
   const points = format === 'tcx' ? parseTcxPoints(text) : parseGpxPoints(text);
   const usable = format === 'gpx' && points.length === 0 ? parseTcxPoints(text) : points;
-  if (!text.includes('<trk') && !text.includes('<Trackpoint') && !text.includes('<Activity') && !text.includes('<gpx')) {
+  // Tag gate: same four markers as before (`<trk`, `<Trackpoint`,
+  // `<Activity`, `<gpx`), additionally accepting a namespace prefix such as
+  // `<tcx:Activity>`. Case stays significant, as with the old `includes`.
+  if (!/<(\w+:)?(trk|Trackpoint|Activity|gpx)/.test(text)) {
     throw new Error('not_gpx_tcx');
   }
   let distanceM = 0;

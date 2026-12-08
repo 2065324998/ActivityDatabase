@@ -1,6 +1,6 @@
 import { mkdirSync, unlinkSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { formatFromFilename, normalizeActivityType } from '../gpx.js';
+import { formatFromFilename, normalizeActivityType, parseTrackpoints } from '../gpx.js';
 import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
 import { parseActivityBuffer } from '../ingest.js';
 import { timed } from './dbStats.js';
@@ -23,6 +23,44 @@ export { MAX_FILE_BYTES, ALLOWED_FORMATS };
 
 function throwWithStatus(message, status) {
   throw Object.assign(new Error(message), { status });
+}
+
+/**
+ * Split TCX text into one entry per `<Activity>` block. Kept module-local
+ * (not exported) so the export surface counted by
+ * test/ac4-generalization.test.js stays unchanged.
+ *
+ * The match is namespace- and case-tolerant (`<tcx:Activity>`,
+ * `<Activity>`), and `Sport` is read from the full opening-tag match
+ * (`m[0]`): it lives on the tag itself, not inside the block. Start time
+ * comes from the first `<Id>` inside the block, normalized to ISO when it
+ * parses as a date. Callers fall back to whole-file handling when this
+ * returns zero or one entry.
+ */
+function splitTcxActivities(text) {
+  const entries = [];
+  const re = /<(?:\w+:)?Activity\b[^>]*>([\s\S]*?)<\/(?:\w+:)?Activity>/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const fullMatch = m[0];
+    const inner = m[1];
+    const sportMatch = /Sport\s*=\s*"([^"]+)"/i.exec(fullMatch);
+    const idMatch = /<(?:\w+:)?Id>([^<]+)<\/(?:\w+:)?Id>/i.exec(inner);
+    let startedAt = null;
+    if (idMatch) {
+      const raw = idMatch[1].trim();
+      const ms = Date.parse(raw);
+      startedAt = Number.isFinite(ms) ? new Date(ms).toISOString() : raw;
+    }
+    entries.push({
+      sport: sportMatch ? sportMatch[1] : null,
+      startedAt,
+      // Full match (not just inner): the `<Activity>` tag itself keeps a
+      // trackpoint-less block parseable as `empty` instead of `not_gpx_tcx`.
+      blockText: fullMatch,
+    });
+  }
+  return entries;
 }
 
 /**
@@ -134,16 +172,28 @@ export function createActivityService({ db, uploadsRoot }) {
 
     deleteForUser(userId, id) {
       return timed('activity-delete', () => {
+        // Sibling activities from one multi-`<Activity>` TCX share a single
+        // stored raw file: every row carries the same `file_path`, which
+        // names the FIRST inserted id's directory (for example `42/name.tcx`
+        // stays even after row 42 is deleted). The raw file is removed only
+        // when no row references it anymore.
         db.exec('BEGIN IMMEDIATE');
         let found = false;
+        let filePath = null;
+        let remaining = 0;
         try {
-          const existing = db.prepare('SELECT id FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+          const existing =
+            db.prepare('SELECT id, file_path FROM activities WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
           if (!existing) {
             found = false;
           } else {
             found = true;
+            filePath = existing.file_path;
             db.prepare('DELETE FROM samples WHERE activity_id = ?').run(id);
             db.prepare('DELETE FROM activities WHERE id = ? AND user_id = ?').run(id, userId);
+            // Refcount inside the transaction: concurrent sibling deletes
+            // serialize on BEGIN IMMEDIATE, so at most one sees count 0.
+            remaining = db.prepare('SELECT COUNT(*) AS n FROM activities WHERE file_path = ?').get(filePath).n;
           }
           db.exec('COMMIT');
         } catch (err) {
@@ -155,14 +205,21 @@ export function createActivityService({ db, uploadsRoot }) {
           throw err;
         }
 
-        if (found) {
-          const dir = resolve(uploadsRootResolved, String(id));
-          if (existsSync(dir)) {
-            try {
-              rmSync(dir, { recursive: true, force: true });
-            } catch (e) {
-              // best-effort after commit, log warning but row already gone
-              console.warn('[activity-database] failed to remove upload dir', dir, e?.message || e);
+        if (found && remaining === 0 && filePath) {
+          // Remove the shared file's directory, derived from the stored path
+          // (not the deleted id): for a surviving sibling the file lives
+          // under the first id's dir. The numeric guard keeps this from ever
+          // resolving outside per-id upload directories.
+          const seg = String(filePath).split('/')[0];
+          if (/^\d+$/.test(seg)) {
+            const dir = resolve(uploadsRootResolved, seg);
+            if (existsSync(dir)) {
+              try {
+                rmSync(dir, { recursive: true, force: true });
+              } catch (e) {
+                // best-effort after commit, log warning but row already gone
+                console.warn('[activity-database] failed to remove upload dir', dir, e?.message || e);
+              }
             }
           }
         }
@@ -178,6 +235,49 @@ export function createActivityService({ db, uploadsRoot }) {
         // --- Parse before BEGIN (Architecture review flag 1) ---
         const parsed = parseBuffer({ filename, buffer, type, startedAt });
 
+        // One entry per activity row. GPX, FIT and single-`<Activity>` TCX
+        // keep the historical single-entry path byte-identical; a TCX file
+        // with several `<Activity>` blocks fans out to one entry per block,
+        // each with its own sport, start, samples and totals.
+        let entries;
+        if (parsed.format === 'tcx') {
+          const blocks = splitTcxActivities(Buffer.isBuffer(buffer) ? buffer.toString('utf8') : Buffer.from(buffer).toString('utf8'));
+          if (blocks.length > 1) {
+            entries = blocks.map((block) => {
+              let blockParsed;
+              try {
+                blockParsed = parseTrackpoints(block.blockText, 'tcx');
+              } catch (err) {
+                if (err.message !== 'not_gpx_tcx') throwWithStatus(err.message, 422);
+                // A block with `<Activity>` tags but no parseable trackpoints
+                // stores as `empty`, mirroring the whole-file path for the
+                // same shape (a namespaced wrapper alone trips the tag gate).
+                blockParsed = { samples: [], distanceM: 0, durationS: null };
+              }
+              return {
+                samples: blockParsed.samples,
+                parseStatus: blockParsed.samples.length === 0 ? 'empty' : 'parsed',
+                distanceM: blockParsed.distanceM,
+                durationS: blockParsed.durationS,
+                // Block Sport wins; otherwise the query `type` (already
+                // normalized by parseBuffer); otherwise `other`.
+                normalizedType: normalizeActivityType(block.sport ?? parsed.normalizedType),
+                startedAt: block.startedAt ?? parsed.startedAt,
+              };
+            });
+          }
+        }
+        entries ??= [
+          {
+            samples: parsed.samples,
+            parseStatus: parsed.parseStatus,
+            distanceM: parsed.distanceM,
+            durationS: parsed.durationS,
+            normalizedType: parsed.normalizedType,
+            startedAt: parsed.startedAt,
+          },
+        ];
+
         const insert = db.prepare(
           `INSERT INTO activities
           (user_id, type, source_filename, format, file_path, file_size, started_at, parse_status, sample_count, duration_s, distance_m)
@@ -189,51 +289,75 @@ export function createActivityService({ db, uploadsRoot }) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
 
-        let activityId = null;
+        const rawBytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+        let firstActivityId = null;
         let filePath = null;
         let relativePath = '';
+        const rows = [];
 
-        // --- Single transaction location (guardrail 2) ---
+        // --- Single transaction location (guardrail 2): N rows, one file ---
         db.exec('BEGIN IMMEDIATE');
         try {
-          const info = insert.run(
-            userId,
-            parsed.normalizedType,
-            parsed.safeName,
-            parsed.format,
-            '',
-            parsed.fileSize,
-            parsed.startedAt,
-            parsed.parseStatus,
-            parsed.samples.length,
-            parsed.durationS,
-            parsed.distanceM,
-          );
-          activityId = Number(info.lastInsertRowid);
-          const dir = resolve(uploadsRootResolved, String(activityId));
-          mkdirSync(dir, { recursive: true });
-          filePath = join(dir, parsed.safeName);
-          // Write file inside transaction block so failure triggers rollback+cleanup
-          writeFileSync(filePath, Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer));
-          relativePath = `${activityId}/${parsed.safeName}`;
-          db.prepare('UPDATE activities SET file_path = ? WHERE id = ?').run(relativePath, activityId);
-          timed('sample-insert', () => {
-            for (const s of parsed.samples) {
-              insertSample.run(
-                activityId,
-                s.seq,
-                s.t,
-                s.elapsed_s,
-                s.lat,
-                s.lon,
-                s.ele_m,
-                s.hr_bpm,
-                s.speed_mps,
-                s.cadence,
-                s.power_w,
-              );
+          for (const entry of entries) {
+            const info = insert.run(
+              userId,
+              entry.normalizedType,
+              parsed.safeName,
+              parsed.format,
+              '',
+              parsed.fileSize,
+              entry.startedAt,
+              entry.parseStatus,
+              entry.samples.length,
+              entry.durationS,
+              entry.distanceM,
+            );
+            const activityId = Number(info.lastInsertRowid);
+            if (firstActivityId === null) {
+              // The raw file is stored once, under the first row's directory;
+              // every sibling row shares this exact `file_path`.
+              firstActivityId = activityId;
+              const dir = resolve(uploadsRootResolved, String(activityId));
+              mkdirSync(dir, { recursive: true });
+              filePath = join(dir, parsed.safeName);
+              // Write file inside transaction block so failure triggers rollback+cleanup
+              writeFileSync(filePath, rawBytes);
+              relativePath = `${activityId}/${parsed.safeName}`;
             }
-          });
+            db.prepare('UPDATE activities SET file_path = ? WHERE id = ?').run(relativePath, activityId);
+            const entryRows = entry.samples;
+            timed('sample-insert', () => {
+              for (const s of entryRows) {
+                insertSample.run(
+                  activityId,
+                  s.seq,
+                  s.t,
+                  s.elapsed_s,
+                  s.lat,
+                  s.lon,
+                  s.ele_m,
+                  s.hr_bpm,
+                  s.speed_mps,
+                  s.cadence,
+                  s.power_w,
+                );
+              }
+            });
+            rows.push({
+              id: activityId,
+              user_id: userId,
+              type: entry.normalizedType,
+              source_filename: parsed.safeName,
+              format: parsed.format,
+              file_path: relativePath,
+              file_size: parsed.fileSize,
+              started_at: entry.startedAt,
+              parse_status: entry.parseStatus,
+              sample_count: entry.samples.length,
+              duration_s: entry.durationS,
+              distance_m: entry.distanceM,
+            });
+          }
           db.exec('COMMIT');
         } catch (err) {
           try {
@@ -251,20 +375,10 @@ export function createActivityService({ db, uploadsRoot }) {
           throw err;
         }
 
-        return {
-          id: activityId,
-          user_id: userId,
-          type: parsed.normalizedType,
-          source_filename: parsed.safeName,
-          format: parsed.format,
-          file_path: relativePath,
-          file_size: parsed.fileSize,
-          started_at: parsed.startedAt,
-          parse_status: parsed.parseStatus,
-          sample_count: parsed.samples.length,
-          duration_s: parsed.durationS,
-          distance_m: parsed.distanceM,
-        };
+        // Backward-compatible shape: the first activity's fields stay on the
+        // top level (old callers read `.id`, `.sample_count`, ...), and the
+        // full per-`<Activity>` list is available as `.activities`.
+        return { ...rows[0], activities: rows };
       });
     },
   };

@@ -268,13 +268,17 @@ export function buildApp({
     const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body ?? []);
     if (buffer.length > MAX_FILE_BYTES) return reply.code(413).send({ error: 'file_too_large' });
     try {
-      const activity = services.activities.uploadForUser(request.user.userId, {
+      const result = services.activities.uploadForUser(request.user.userId, {
         filename,
         buffer,
         type,
         startedAt,
       });
-      return reply.code(201).send({ ok: true, activity });
+      // Backward-compatible envelope: `activity` is the first activity with
+      // the historical single-activity shape; `activities` holds every
+      // `<Activity>` row (length 1 for GPX, FIT and single-activity TCX).
+      const { activities, ...activity } = result;
+      return reply.code(201).send({ ok: true, activity, activities });
     } catch (err) {
       return reply.code(err.status || 422).send({ error: err.message || 'unprocessable_file' });
     }

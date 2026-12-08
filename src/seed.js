@@ -75,8 +75,12 @@ export function seedDemoAccount({ db, services, opts = {}, env = process.env } =
   for (const name of names) {
     try {
       const buffer = readFileSync(join(seedDir, name));
-      const activity = services.activities.uploadForUser(user.id, { filename: name, buffer });
-      imported.push({ file: name, id: activity.id });
+      const result = services.activities.uploadForUser(user.id, { filename: name, buffer });
+      // One upload can yield several activities (multi-`<Activity>` TCX):
+      // record every row, all sharing the one stored raw file.
+      for (const row of result.activities ?? [result]) {
+        imported.push({ file: name, id: row.id });
+      }
     } catch {
       skipped.push(name);
       console.warn(`[activity-database] seed: skipping unparseable file ${name}`);
