@@ -3,8 +3,58 @@
 import { escapeHtml, layout, errorBanner, emptyState } from './layout.js';
 import { activityCard, filterForm, statList, uploadForm, editForm, deleteForm } from './components.js';
 import { seriesCharts } from './charts.js';
+import { PAGE_SIZE } from '../constants.js';
 
 export { escapeHtml, layout };
+
+// One shared page-URL builder for the activities list pager. Both the JSON
+// API (`GET /api/activities` in src/app.js) and the HTML pager below use it
+// so UI and API page links cannot drift apart. Filter params copy verbatim.
+export function pageUrl(base, { query, limit, offset } = {}) {
+  const q = query || {};
+  const params = new URLSearchParams();
+  if (q.type) params.set('type', String(q.type));
+  if (q.from) params.set('from', String(q.from));
+  if (q.to) params.set('to', String(q.to));
+  if (limit !== undefined && limit !== null) params.set('limit', String(limit));
+  if (offset !== undefined && offset !== null) params.set('offset', String(offset));
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : String(base);
+}
+
+// Derives every pager link from total/limit/offset plus the kept filters.
+// `nextUrl` is null on the last page; `prevUrl` is null on the first page.
+export function pageLinks({ total, limit, offset, query, base = '/activities' } = {}) {
+  const lim = limit > 0 ? Math.floor(limit) : PAGE_SIZE;
+  const off = offset > 0 ? Math.floor(offset) : 0;
+  const count = Math.ceil(total / lim);
+  const nextUrl = off + lim < total ? pageUrl(base, { query, limit: lim, offset: off + lim }) : null;
+  const prevUrl = off > 0 ? pageUrl(base, { query, limit: lim, offset: Math.max(0, off - lim) }) : null;
+  const pages = [];
+  for (let i = 0; i < count; i += 1) {
+    pages.push({
+      num: i + 1,
+      url: pageUrl(base, { query, limit: lim, offset: i * lim }),
+      current: i === Math.floor(off / lim),
+    });
+  }
+  return { nextUrl, prevUrl, pages, pageCount: count };
+}
+
+function pagerHtml({ total, limit, offset, query }) {
+  const { nextUrl, prevUrl, pages, pageCount } = pageLinks({ total, limit, offset, query });
+  if (pageCount <= 1) return '';
+  const numbers = pages
+    .map((p) =>
+      p.current
+        ? `<span class="pager-current" aria-current="page">${escapeHtml(p.num)}</span>`
+        : `<a class="pager-num" href="${escapeHtml(p.url)}">${escapeHtml(p.num)}</a>`,
+    )
+    .join('');
+  const prev = prevUrl ? `<a class="pager-prev" rel="prev" href="${escapeHtml(prevUrl)}">Previous</a>` : '';
+  const next = nextUrl ? `<a class="pager-next" rel="next" href="${escapeHtml(nextUrl)}">Next</a>` : '';
+  return `<nav class="pager" aria-label="Pagination">${prev}<span class="pager-numbers">${numbers}</span>${next}</nav>`;
+}
 
 export function registerPage({ error } = {}) {
   const err = error ? errorBanner(error) : '';
@@ -18,16 +68,27 @@ export function loginPage({ error } = {}) {
   return layout({ title: 'Login', user: null, body });
 }
 
-export function listPage({ activities, query, total, user } = {}) {
+export function listPage({ activities, query, total, user, limit, offset } = {}) {
   const form = filterForm(query);
+  const rows = Array.isArray(activities) ? activities : [];
+  const count = total != null ? total : rows.length;
+  const lim = limit > 0 ? Math.floor(limit) : PAGE_SIZE;
+  const off = offset > 0 ? Math.floor(offset) : 0;
+  const pageCount = Math.ceil(count / lim);
   let listHtml = '';
-  if (!activities || activities.length === 0) {
+  if (rows.length === 0) {
     listHtml = emptyState('activities');
+  } else if (pageCount > 1) {
+    const start = off + 1;
+    const end = off + rows.length;
+    const cards = rows.map((a) => activityCard(a)).join('');
+    listHtml = `<p class="muted">${escapeHtml(start)}–${escapeHtml(end)} of ${escapeHtml(count)}</p><div class="cards">${cards}</div>`;
   } else {
-    const cards = activities.map((a) => activityCard(a)).join('');
-    listHtml = `<p class="muted">Total: ${escapeHtml(total != null ? total : activities.length)}</p><div class="cards">${cards}</div>`;
+    const cards = rows.map((a) => activityCard(a)).join('');
+    listHtml = `<p class="muted">Total: ${escapeHtml(count)}</p><div class="cards">${cards}</div>`;
   }
-  const body = `<h1>Activities</h1>${form}${listHtml}`;
+  const pager = pageCount > 1 ? pagerHtml({ total: count, limit: lim, offset: off, query }) : '';
+  const body = `<h1>Activities</h1>${form}${listHtml}${pager}`;
   return layout({ title: 'Activities', user, body });
 }
 
