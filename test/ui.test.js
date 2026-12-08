@@ -360,22 +360,32 @@ test('Private list isolation: other user GET /activities and GET /api/activities
   assert.ok(listApiA.json().activities.some((a) => a.id === idA), 'A list should contain own id');
 });
 
-// Kept: No-deps gate
-test('No-deps gate: package.json deps only fastify, src/ui/templates.js no imports, no dist/, forms have action+method, links <a href>', async () => {
+// Kept: No-deps gate (AC-18: relative src/ui imports allowed, third-party forbidden)
+test('No-deps gate: package.json deps only fastify, src/ui/*.js relative imports only, no dist/, forms have action+method, links <a href>', async () => {
   const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8'));
   const deps = Object.keys(pkg.dependencies || {});
   assert.deepEqual(deps, ['fastify'], `expected only fastify, got ${deps}`);
 
-  const tmplContent = readFileSync(join(import.meta.dirname, '..', 'src/ui/templates.js'), 'utf8');
-  assert.ok(!tmplContent.includes('import '), 'templates.js should have no imports');
-  assert.ok(!tmplContent.includes('require('), 'templates.js should have no require');
+  const uiDir = join(import.meta.dirname, '..', 'src', 'ui');
+  const uiFiles = readdirSync(uiDir).filter((f) => f.endsWith('.js'));
+  assert.ok(uiFiles.includes('templates.js') && uiFiles.includes('layout.js') && uiFiles.includes('components.js') && uiFiles.includes('charts.js'), `src/ui should hold the split partials, got ${uiFiles}`);
+  for (const f of uiFiles) {
+    const content = readFileSync(join(uiDir, f), 'utf8');
+    assert.ok(!content.includes('require('), `${f} should have no require`);
+    // Forbid third-party / bare imports, but allow relative src/ui imports.
+    for (const m of content.matchAll(/import\s+(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g)) {
+      const spec = m[1];
+      assert.ok(spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('node:'), `${f} imports non-relative specifier ${spec}`);
+    }
+  }
 
   assert.ok(!existsSync(join(import.meta.dirname, '..', 'dist')), 'dist/ should not exist');
 
-  // Check forms and links in templates
-  assert.ok(tmplContent.includes('<form'), 'templates should have forms');
-  assert.ok(tmplContent.includes('action=') && tmplContent.includes('method='), 'forms should have action and method');
-  assert.ok(tmplContent.includes('<a href'), 'templates should have <a href> links');
+  // Check forms and links in rendered pages (templates compose the partials)
+  const listHtml = readFileSync(join(uiDir, 'templates.js'), 'utf8') + uiFiles.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n');
+  assert.ok(listHtml.includes('<form'), 'ui partials should have forms');
+  assert.ok(listHtml.includes('action=') && listHtml.includes('method='), 'forms should have action and method');
+  assert.ok(listHtml.includes('<a href'), 'ui partials should have <a href> links');
 
   // Also check rendered pages for forms
   const cookie = await apiRegister('nodeps@example.com');

@@ -1,5 +1,6 @@
-import { createReadStream, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import { openDb } from './db.js';
 import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, expiredCookie } from './auth.js';
@@ -37,6 +38,7 @@ function isPublicPath(path) {
     path === '/register' ||
     path === '/login' ||
     path === '/logout' ||
+    path === '/app.css' ||
     path.startsWith('/api/health') ||
     path === '/api/auth/register' ||
     path === '/api/auth/login'
@@ -379,6 +381,19 @@ export function buildApp({
   app.get('/api/stats/db', async () => ({ stats: getStats() }));
 
   // --- UI routes ---
+
+  // Single static asset: the hand-written stylesheet. Exact route only,
+  // so no other file under public/ (or anywhere else) is reachable.
+  let appCss = '';
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    appCss = readFileSync(resolve(here, '..', 'public', 'app.css'), 'utf8');
+  } catch (err) {
+    warn('public/app.css missing; pages will render unstyled.', err?.message || err);
+  }
+  app.get('/app.css', async (_request, reply) => {
+    reply.type('text/css').send(appCss);
+  });
 
   // Helper to get user object for UI (email)
   function uiUser(request) {
