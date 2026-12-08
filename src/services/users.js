@@ -37,5 +37,21 @@ export function createUserService({ db }) {
         return row ?? null;
       });
     },
+
+    getByEmail(email) {
+      return timed('user-lookup', () => {
+        const row = db
+          .prepare('SELECT id, email FROM users WHERE email = ?')
+          .get(String(email || '').toLowerCase());
+        return row ?? null;
+      });
+    },
+
+    hasAny() {
+      return timed('user-lookup', () => {
+        const row = db.prepare('SELECT COUNT(*) AS n FROM users').get();
+        return Number(row?.n ?? 0) > 0;
+      });
+    },
   };
 }

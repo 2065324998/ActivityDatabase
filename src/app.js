@@ -613,5 +613,5 @@ export function buildApp({
     }
   });
 
-  return { app, db };
+  return { app, db, services };
 }
