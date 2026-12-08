@@ -9,11 +9,41 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from '../src/app.js';
 import { seedDemoAccount } from '../src/seed.js';
-import { start } from '../src/server.js';
 import { buildValidFit } from './fitBuilder.js';
+
+const SERVER_ENTRY = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'server.js');
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function waitForHealth(base, timeoutMs = 15000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      const res = await fetch(`${base}/api/health`);
+      if (res.ok) return;
+    } catch {
+      // not up yet
+    }
+    if (Date.now() - start > timeoutMs) throw new Error(`server at ${base} never became healthy`);
+    await delay(150);
+  }
+}
 
 const SECRET = 'test-secret-that-is-long-enough';
 const GPX_BYTES = readFileSync(new URL('../smoke/fixture.gpx', import.meta.url));
@@ -165,17 +195,26 @@ test('boot through src/server.js seeds once before listen', async () => {
   const files = { 'a-ride.gpx': GPX_BYTES, 'b-run.fit': fitBytes() };
   const seedDir = makeSeedDir(files);
   const { dir, dbPath, uploadsDir } = makeDb('seed-boot-');
-  const { app } = await start({
-    port: 0,
-    host: '127.0.0.1',
-    dbPath,
-    uploadsDir,
-    secret: SECRET,
-    seed: { seedDir },
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [SERVER_ENTRY], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      ACTIVITY_DB: dbPath,
+      ACTIVITY_UPLOADS: uploadsDir,
+      SESSION_SECRET: SECRET,
+      ACTIVITY_SEED: '1',
+      ACTIVITY_SEED_DIR: seedDir,
+    },
+    stdio: 'ignore',
+  });
+  child.on('error', () => {
+    // surfaced as a health-wait failure below
   });
   try {
-    const { port } = app.server.address();
-    const base = `http://127.0.0.1:${port}`;
+    await waitForHealth(base);
     // Data is already there on the first request: seeding ran before listen.
     const loginRes = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
@@ -188,7 +227,13 @@ test('boot through src/server.js seeds once before listen', async () => {
     assert.equal(listRes.status, 200);
     assert.equal((await listRes.json()).total, 2);
   } finally {
-    await app.close();
+    child.kill('SIGTERM');
+    await delay(250);
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
     rmSync(seedDir, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }

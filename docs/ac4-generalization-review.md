@@ -246,3 +246,20 @@ List for human prioritization; each states why (risk/scope/dependency) and what 
   single read-only `SELECT 1` liveness probe used by `GET /api/health`. Wired as `health` in
   `src/services/index.js` alongside `users`, `activities`, `samples`. Kept out of `src/app.js`
   so the no-direct-DB-access gate still holds.
+
+## Post-review addition (AC-17, after this review landed)
+
+- `src/seed.js` (new, 4 exports: `DEMO_EMAIL_DEFAULT`, `DEMO_PASSWORD_DEFAULT`,
+  `resolveSeedConfig`, `seedDemoAccount`) — first-run demo seed. On a database with no users
+  it registers `demo@example.com` / `demo-password` (dummy defaults, overridable via
+  `DEMO_EMAIL` / `DEMO_PASSWORD`) and imports every `.gpx` / `.fit` / `.tcx` file in
+  `raw_data/` through `services.activities.uploadForUser`, the same ingest path an upload uses.
+  Disabled with `ACTIVITY_SEED=0`; `ACTIVITY_SEED_DIR` overrides the scan dir. Source files are
+  only read, never moved, changed or deleted. An unparseable file is skipped with one
+  `console.warn` naming its basename while the rest still import.
+- `src/server.js` (still 0 exports) — now runs `seedDemoAccount({ db, services })` once between
+  `buildApp()` and `app.listen`, so the first login already lists data.
+- `src/app.js` (still 1 export) — `buildApp` now also returns `services` alongside `app, db`
+  for the seed call; construction itself keeps no seed side effect.
+- `src/services/users.js` (still 1 export) — `createUserService` gains `getByEmail` and `hasAny`
+  methods (no new exports) backing the seed's empty-database check and `email_taken` re-read.

@@ -1,30 +1,20 @@
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { buildApp } from './app.js';
 import { seedDemoAccount } from './seed.js';
 
-export async function start({ port, host, dbPath, uploadsDir, secret, seed } = {}) {
-  const buildOpts = {};
-  if (dbPath !== undefined) buildOpts.dbPath = dbPath;
-  if (uploadsDir !== undefined) buildOpts.uploadsDir = uploadsDir;
-  if (secret !== undefined) buildOpts.secret = secret;
-  const { app, db, services } = buildApp(buildOpts);
-  seedDemoAccount({ db, services, opts: seed ?? {} });
-  const listenPort = port !== undefined ? port : Number(process.env.PORT || 3001);
-  const listenHost = host !== undefined ? host : process.env.HOST || '127.0.0.1';
-  await app.listen({ port: listenPort, host: listenHost });
-  console.log(`activity-database listening on http://${listenHost}:${listenPort}`);
-  return { app, db, services };
-}
+const port = Number(process.env.PORT || 3001);
+const host = process.env.HOST || '127.0.0.1';
+const { app, db, services } = buildApp();
 
-const invokedAsCli =
-  process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+// First-run demo seed: on a database with no users this creates the demo
+// account and imports raw_data/ before the server accepts traffic, so the
+// first login already lists data. It is a no-op on a database that already
+// has a user, and `ACTIVITY_SEED=0` disables it entirely.
+seedDemoAccount({ db, services });
 
-if (invokedAsCli) {
-  try {
-    await start();
-  } catch (err) {
-    console.error(err);
-    process.exit(1);
-  }
+try {
+  await app.listen({ port, host });
+  console.log(`activity-database listening on http://${host}:${port}`);
+} catch (err) {
+  app.log.error(err);
+  process.exit(1);
 }
