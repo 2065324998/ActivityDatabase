@@ -118,7 +118,7 @@ async function uploadReference(files) {
     for (const [name, bytes] of Object.entries(files)) {
       const activity = services.activities.uploadForUser(user.id, { filename: name, buffer: bytes });
       const series = services.samples.getSeriesForActivity(activity, {
-        fields: ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'],
+        fields: ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w', 'distance_m'],
         limit: 10000,
         offset: 0,
       });
