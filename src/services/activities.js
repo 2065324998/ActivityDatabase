@@ -3,7 +3,36 @@ import { basename, join, resolve } from 'node:path';
 import { formatFromFilename, normalizeActivityType, parseTrackpoints } from '../gpx.js';
 import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
 import { parseActivityBuffer } from '../ingest.js';
+import { buildOutline, averageHr } from '../outline.js';
 import { timed } from './dbStats.js';
+
+// Explicit list columns: the card art and figures need the outline fields,
+// while GET /api/activities strips them back out in src/app.js so the JSON
+// API shape stays unchanged (AC-25 guardrail).
+const LIST_COLUMNS = [
+  'id',
+  'user_id',
+  'type',
+  'raw_sport',
+  'source_filename',
+  'format',
+  'file_path',
+  'file_size',
+  'started_at',
+  'parse_status',
+  'sample_count',
+  'duration_s',
+  'distance_m',
+  'lap_time_s',
+  'lap_distance_m',
+  'lap_calories',
+  'lap_avg_hr',
+  'lap_max_hr',
+  'outline_kind',
+  'outline_points',
+  'avg_hr',
+  'created_at',
+].join(', ');
 
 const KNOWN_TYPE_TOKENS = new Set([
   'run', 'running', 'jog',
@@ -112,7 +141,7 @@ export function createActivityService({ db, uploadsRoot }) {
         }
         const rows = db
           .prepare(
-            `SELECT * FROM activities WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(started_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`,
+            `SELECT ${LIST_COLUMNS} FROM activities WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(started_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`,
           )
           .all(...params, l, o);
         const total = db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${clauses.join(' AND ')}`).get(...params).n;
@@ -228,6 +257,40 @@ export function createActivityService({ db, uploadsRoot }) {
       });
     },
 
+    // One-shot backfill for rows imported before the outline columns
+    // existed (NULL outline_kind). Reads each row's samples once, writes the
+    // same import-time values uploadForUser stores. Rerunning is safe: rows
+    // with a stored outline are skipped, and the rest get identical values
+    // rewritten.
+    backfillOutlines() {
+      // Offline script path, not a request operation: deliberately outside
+      // timed(), whose keys must all fire on the HTTP journey the
+      // db-stats tests cover.
+      const pending = db
+        .prepare('SELECT id, parse_status FROM activities WHERE outline_kind IS NULL')
+        .all();
+      const getSamples = db.prepare(
+        'SELECT lat, lon, hr_bpm FROM samples WHERE activity_id = ? ORDER BY seq',
+      );
+      const mark = db.prepare(
+        'UPDATE activities SET outline_kind = ?, outline_points = ?, avg_hr = ? WHERE id = ?',
+      );
+      let updated = 0;
+      for (const row of pending) {
+        const samples = getSamples.all(row.id);
+        const outline = buildOutline(samples, row.parse_status);
+        const avgHr = averageHr(samples);
+        mark.run(
+          outline.kind,
+          outline.kind ? JSON.stringify(outline.points) : null,
+          avgHr,
+          row.id,
+        );
+        updated += 1;
+      }
+      return { updated };
+    },
+
     uploadForUser(userId, { filename, buffer, type, startedAt, seedPath } = {}) {
       // Service-time stat: covers parse plus file write plus inserts,
       // not database time alone.
@@ -304,8 +367,8 @@ export function createActivityService({ db, uploadsRoot }) {
         const insert = db.prepare(
           `INSERT INTO activities
           (user_id, type, raw_sport, source_filename, format, file_path, file_size, started_at, parse_status, sample_count, duration_s, distance_m,
-           lap_time_s, lap_distance_m, lap_calories, lap_avg_hr, lap_max_hr)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           lap_time_s, lap_distance_m, lap_calories, lap_avg_hr, lap_max_hr, outline_kind, outline_points, avg_hr)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         const insertSample = db.prepare(
           `INSERT INTO samples
@@ -324,6 +387,11 @@ export function createActivityService({ db, uploadsRoot }) {
         try {
           for (const entry of entries) {
             const lap = entry.lapTotals ?? {};
+            // Single card-art write location: the picture and the average
+            // heart rate are frozen at import, so the list never reads
+            // raw samples.
+            const outline = buildOutline(entry.samples, entry.parseStatus);
+            const avgHr = averageHr(entry.samples);
             const info = insert.run(
               userId,
               entry.normalizedType,
@@ -342,6 +410,9 @@ export function createActivityService({ db, uploadsRoot }) {
               lap.calories ?? null,
               lap.avgHr ?? null,
               lap.maxHr ?? null,
+              outline.kind,
+              outline.kind ? JSON.stringify(outline.points) : null,
+              avgHr,
             );
             const activityId = Number(info.lastInsertRowid);
             if (firstActivityId === null) {
@@ -394,6 +465,9 @@ export function createActivityService({ db, uploadsRoot }) {
               lap_calories: lap.calories ?? null,
               lap_avg_hr: lap.avgHr ?? null,
               lap_max_hr: lap.maxHr ?? null,
+              outline_kind: outline.kind,
+              outline_points: outline.kind ? JSON.stringify(outline.points) : null,
+              avg_hr: avgHr,
             });
           }
           // Demo-seed ledger (AC-30): the success row commits atomically

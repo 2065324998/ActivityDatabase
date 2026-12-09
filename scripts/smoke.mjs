@@ -211,13 +211,18 @@ export async function runSmoke(
     );
     done += 1;
 
-    // the UI list page shows the uploaded activity's name.
+    // the UI list page shows a card for the uploaded activity. Since AC-33
+    // the cards show no file name, so assert the card link plus the
+    // committed headline figures (from expected.json, not from src/).
     const listRes = await smokeFetch(jar, `${base}/activities`, {
       headers: { Accept: 'text/html' },
     });
     check('ui-list', listRes.ok);
     const html = await listRes.text();
-    check('ui-list', html.includes(expected.activityName));
+    const wantTime = `${Math.floor(expected.durationS / 60)}:${String(expected.durationS % 60).padStart(2, '0')}`;
+    const wantDist = `${(expected.distanceM / 1000).toFixed(1)} km`;
+    check('ui-list', html.includes(`/activities/${activityId}`));
+    check('ui-list', html.includes(wantTime) && html.includes(wantDist));
     done += 1;
 
     // delete what we created; the id must be gone afterwards.
