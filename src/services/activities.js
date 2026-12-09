@@ -1,6 +1,6 @@
 import { mkdirSync, unlinkSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { formatFromFilename, normalizeActivityType, parseTrackpoints } from '../gpx.js';
+import { formatFromFilename, normalizeActivityType, parseTrackpoints, computeStatsFromSamples } from '../gpx.js';
 import { MAX_FILE_BYTES, ALLOWED_FORMATS } from '../constants.js';
 import { parseActivityBuffer } from '../ingest.js';
 import { timed } from './dbStats.js';
@@ -61,6 +61,87 @@ function splitTcxActivities(text) {
     });
   }
   return entries;
+}
+
+/**
+ * FIT sport name to activity `type`. Deliberately diverges from
+ * `normalizeActivityType` (which maps swimming to `swim`): the triathlon
+ * contract pins swimming to `other` with the FIT sport kept verbatim in
+ * `raw_sport`, and every other non-run non-ride sport (transitions
+ * included) stores as `other` too. Transition sessions are kept as their
+ * own activities, never merged.
+ */
+function fitSportType(sportName) {
+  const t = String(sportName || '').trim().toLowerCase();
+  if (t === 'running') return 'run';
+  if (t === 'cycling') return 'ride';
+  return 'other';
+}
+
+/**
+ * Split one parsed FIT upload into one entry per session. Kept module-local
+ * (not exported) so the export surface counted by
+ * test/ac4-generalization.test.js stays unchanged. The service layer is the
+ * single fan-out owner for both TCX (`splitTcxActivities`) and FIT; ingest
+ * stays single-entry and only passes the session windows through.
+ *
+ * Samples are partitioned by half-open session windows
+ * `[start_i, start_{i+1})` with the last session open-ended, using resolved
+ * timestamps only (existing compressed-timestamp rollover logic is
+ * untouched). Records with no time, or stamped before the first start,
+ * join the first session and are never dropped. Returns null when the file
+ * has fewer than two usable sessions or the starts are not strictly
+ * increasing (corrupt session blocks): the caller then keeps the historical
+ * single-activity path byte-identical.
+ */
+function splitFitSessions(parsed) {
+  const sessions = parsed.fitSessions;
+  if (!Array.isArray(sessions) || sessions.length < 2) return null;
+  for (let i = 1; i < sessions.length; i++) {
+    if (!(sessions[i].startMs > sessions[i - 1].startMs)) return null;
+  }
+  const starts = sessions.map((s) => s.startMs);
+  const buckets = sessions.map(() => []);
+  for (const s of parsed.samples) {
+    const ms = s.t ? Date.parse(s.t) : NaN;
+    let idx = 0;
+    if (Number.isFinite(ms)) {
+      for (let i = 0; i < starts.length; i++) {
+        if (ms >= starts[i]) idx = i;
+        else break;
+      }
+    }
+    buckets[idx].push(s);
+  }
+  return sessions.map((session, i) => {
+    let firstMs = null;
+    for (const s of buckets[i]) {
+      const ms = s.t ? Date.parse(s.t) : NaN;
+      if (Number.isFinite(ms)) {
+        firstMs = ms;
+        break;
+      }
+    }
+    const samples = buckets[i].map((s, seq) => {
+      const ms = s.t ? Date.parse(s.t) : NaN;
+      return {
+        ...s,
+        seq,
+        elapsed_s: Number.isFinite(ms) && firstMs !== null ? (ms - firstMs) / 1000 : null,
+      };
+    });
+    const stats = computeStatsFromSamples(samples);
+    return {
+      samples,
+      parseStatus: samples.length === 0 ? 'empty' : 'parsed',
+      distanceM: stats.distanceM,
+      durationS: stats.durationS,
+      normalizedType: parsed.typeProvided ? parsed.normalizedType : fitSportType(session.sportName),
+      startedAt: parsed.startedAtProvided ? parsed.startedAt : (session.startIso ?? parsed.startedAt),
+      rawSport: session.sportName ?? null,
+      lapTotals: null,
+    };
+  });
 }
 
 /**
@@ -235,10 +316,12 @@ export function createActivityService({ db, uploadsRoot }) {
         // --- Parse before BEGIN (Architecture review flag 1) ---
         const parsed = parseBuffer({ filename, buffer, type, startedAt });
 
-        // One entry per activity row. GPX, FIT and single-`<Activity>` TCX
-        // keep the historical single-entry path byte-identical; a TCX file
-        // with several `<Activity>` blocks fans out to one entry per block,
-        // each with its own sport, start, samples and totals.
+        // One entry per activity row. GPX, single-session FIT and
+        // single-`<Activity>` TCX keep the historical single-entry path
+        // byte-identical; a TCX file with several `<Activity>` blocks fans
+        // out to one entry per block, and a FIT file with several session
+        // messages fans out to one entry per session, each with its own
+        // sport, start, samples and totals.
         let entries;
         if (parsed.format === 'tcx') {
           const blocks = splitTcxActivities(Buffer.isBuffer(buffer) ? buffer.toString('utf8') : Buffer.from(buffer).toString('utf8'));
@@ -287,6 +370,9 @@ export function createActivityService({ db, uploadsRoot }) {
               };
             });
           }
+        }
+        if (parsed.format === 'fit' && entries === undefined) {
+          entries = splitFitSessions(parsed) ?? undefined;
         }
         entries ??= [
           {

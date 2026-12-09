@@ -204,6 +204,54 @@ export function isoFromFitTs(fitTs) {
   return new Date((fitTs + FIT_EPOCH_OFFSET) * 1000).toISOString();
 }
 
+// Session message (global 18) field layout: field 253 timestamp uint32,
+// field 2 start_time uint32, field 5 sport enum uint8.
+export const SESSION_DEFS = {
+  minimal: [
+    { fieldNum: 253, size: 4, baseType: 6 },
+    { fieldNum: 2, size: 4, baseType: 6 },
+    { fieldNum: 5, size: 1, baseType: 0 },
+  ],
+};
+
+// Build a multi-session FIT: one session message plus `count` record
+// messages per entry, records spaced `gapS` seconds from the session start.
+// Sport uses the FIT sport enum (1 running, 2 cycling, 3 transition,
+// 5 swimming, 0 generic).
+export function buildMultiSessionFit({ sessions = [], gapS = 60, latStart = 51.0, lonStart = 0.0 } = {}) {
+  const definitions = [
+    { localNum: 0, globalNum: 20, fieldDefs: RECORD_DEFS.full, arch: 0 },
+    { localNum: 1, globalNum: 18, fieldDefs: SESSION_DEFS.minimal, arch: 0 },
+  ];
+  const records = [];
+  let lat = latStart;
+  for (const s of sessions) {
+    const count = s.count ?? 2;
+    records.push({
+      localNum: 1,
+      values: { 253: s.startFitTs + count * gapS, 2: s.startFitTs, 5: s.sport },
+    });
+    for (let i = 0; i < count; i++) {
+      const fitTs = s.startFitTs + i * gapS;
+      records.push({
+        localNum: 0,
+        values: {
+          253: fitTs,
+          0: encodeSemicircle(lat),
+          1: encodeSemicircle(lonStart),
+          2: Math.round((100 + i) * 5 + 500 * 5),
+          3: 120 + i,
+          4: 80 + i,
+          6: 2000 + i * 100,
+          7: 150 + i * 10,
+        },
+      });
+      lat += 0.001;
+    }
+  }
+  return buildFitBuffer({ definitions, records });
+}
+
 // Build a simple valid FIT with N records for e2e
 export function buildValidFit({ count = 3, startFitTs = 1000000, latStart = 51.0, lonStart = 0.0 } = {}) {
   const definitions = [{ localNum: 0, globalNum: 20, fieldDefs: RECORD_DEFS.full, arch: 0 }];

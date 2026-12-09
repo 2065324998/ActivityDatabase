@@ -22,6 +22,10 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
   let durationS = null;
   let rawSport = null;
   let lapTotals = null;
+  // FIT session windows from parseFit (null for GPX/TCX). The service layer
+  // owns the per-session fan-out; this helper stays single-entry so the
+  // one-session FIT path is byte-identical to before.
+  let fitSessions = null;
   // Blank/whitespace-only counts as not provided: the file's own values win.
   const typeProvided = type !== undefined && type !== null && String(type).trim() !== '';
   const startedAtProvided = startedAt !== undefined && startedAt !== null && String(startedAt).trim() !== '';
@@ -41,6 +45,7 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
       throw Object.assign(new Error(err.message), { status: 422 });
     }
     samples = parsed.samples;
+    fitSessions = Array.isArray(parsed.sessions) ? parsed.sessions : null;
     if (samples.length > 0) {
       const stats = computeStatsFromSamples(samples);
       distanceM = stats.distanceM ?? parsed.distanceM ?? null;
@@ -96,6 +101,7 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
     startedAt: startedAt || null,
     rawSport,
     lapTotals,
+    fitSessions,
     typeProvided,
     startedAtProvided,
   };

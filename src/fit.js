@@ -25,6 +25,24 @@ import { haversineMeters } from './gpx.js';
 export const FIT_EPOCH_OFFSET = 631065600; // seconds from FIT epoch 1989-12-31 to Unix 1970-01-01
 const SEMICIRCLE_TO_DEG = 180 / 2147483648; // 2^31
 
+// FIT sport enum values we have verified against real files and the FIT
+// profile head. Kept module-local so the 4-export gate in
+// test/ac4-generalization.test.js stays green. Unlisted sport numbers map
+// to null (never synthesized): the caller stores those as `other`.
+const FIT_SPORT_NAMES = {
+  0: 'generic',
+  1: 'running',
+  2: 'cycling',
+  3: 'transition',
+  4: 'fitness_equipment',
+  5: 'swimming',
+};
+
+function fitSportName(raw) {
+  if (raw == null || !Number.isInteger(raw)) return null;
+  return Object.prototype.hasOwnProperty.call(FIT_SPORT_NAMES, raw) ? FIT_SPORT_NAMES[raw] : null;
+}
+
 // Base type ids (low 5 bits)
 const BASE_TYPES = {
   0: 'enum',
@@ -202,6 +220,16 @@ function decodeField(raw, baseId, size) {
   return null;
 }
 
+// parseFit return shape (additive: `samples`, `distanceM`, `durationS` and
+// `parseStatus` are exactly as before):
+//   { samples, distanceM, durationS, parseStatus, sessions }
+// `sessions` holds one entry per decoded session message (global 18) in
+// file order: { sport, sportName, startFitTs, startMs, startIso } where
+// `sport` is the raw enum number (null when invalid), `sportName` the
+// FIT_SPORT_NAMES lookup (null when unlisted), and `startMs`/`startIso`
+// derive from field 2 `start_time`. Only sessions with a valid start are
+// listed. When no session message decodes, `sessions` is empty and callers
+// keep the historical single-activity path.
 export function parseFit(buffer) {
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer);
   if (buffer.length < 14) throw new Error('fit_too_small');
@@ -308,6 +336,31 @@ export function parseFit(buffer) {
     }
   }
 
+  // Decode session messages (global 18) in file order. Field 5 is the
+  // sport enum, field 2 the session `start_time` (FIT epoch seconds),
+  // field 253 the session `timestamp`. A session joins the list only when
+  // its start decodes to a real time; corrupt session blocks therefore
+  // fall back to the single-activity path in the caller.
+  const sessions = [];
+  for (const rec of rawRecords) {
+    if (rec.globalNum !== 18) continue;
+    const fm = rec.fieldMap;
+    const sportEntry = fm.get(5);
+    const startEntry = fm.get(2);
+    const sport = sportEntry ? sportEntry.mapped : null;
+    const startRaw = startEntry && startEntry.mapped != null ? startEntry.raw : null;
+    if (startRaw == null || !Number.isFinite(startRaw)) continue;
+    const startMs = (startRaw + FIT_EPOCH_OFFSET) * 1000;
+    if (!Number.isFinite(startMs) || startMs <= 0) continue;
+    sessions.push({
+      sport: Number.isInteger(sport) ? sport : null,
+      sportName: fitSportName(sport),
+      startFitTs: startRaw,
+      startMs,
+      startIso: new Date(startMs).toISOString(),
+    });
+  }
+
   // Map rawRecords of globalNum 20 to samples preserving order
   const samples = [];
   let firstDateMs = null;
@@ -394,7 +447,7 @@ export function parseFit(buffer) {
   }
 
   if (samples.length === 0) {
-    return { samples: [], distanceM: null, durationS: null, parseStatus: 'empty' };
+    return { samples: [], distanceM: null, durationS: null, parseStatus: 'empty', sessions };
   }
 
   // duration from first to last timestamp
@@ -426,7 +479,7 @@ export function parseFit(buffer) {
   }
   if (!hasPos) distanceM = null;
 
-  return { samples, distanceM, durationS, parseStatus: 'parsed' };
+  return { samples, distanceM, durationS, parseStatus: 'parsed', sessions };
 }
 
 function decodeDataFields(dataSection, offset, def) {
