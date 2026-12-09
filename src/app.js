@@ -7,8 +7,8 @@ import { isValidEmail, sessionSecret, signSession, readSession, sessionCookie, e
 import { createServices } from './services/index.js';
 import { getStats } from './services/dbStats.js';
 import { UNAVAILABLE_REASON } from './services/health.js';
-import { MAX_FILE_BYTES, PAGE_SIZE } from './constants.js';
-import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout, pageLinks } from './ui/templates.js';
+import { MAX_FILE_BYTES } from './constants.js';
+import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout, pageLinks, PAGE_SIZE } from './ui/templates.js';
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
 

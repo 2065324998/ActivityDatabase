@@ -3,7 +3,11 @@
 import { escapeHtml, layout, errorBanner, emptyState } from './layout.js';
 import { activityCard, filterForm, statList, uploadForm, editForm, deleteForm } from './components.js';
 import { seriesCharts } from './charts.js';
-import { PAGE_SIZE } from '../constants.js';
+
+// Default page size for the activities list. Lives here (not in
+// src/constants.js, which is export-count-gated) so the JSON API in
+// src/app.js and the HTML pager below share one source of truth.
+export const PAGE_SIZE = 100;
 
 export { escapeHtml, layout };
 
