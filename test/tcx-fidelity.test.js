@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildApp } from '../src/app.js';
 import { openDb } from '../src/db.js';
 
-const RAW_DIR = join(import.meta.dirname, '..', 'raw_data');
+const RAW_DIR = join(import.meta.dirname, '..', 'raw_data', 'workouts', 'tcx');
 
 let app;
 let services;

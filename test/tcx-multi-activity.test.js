@@ -8,7 +8,7 @@ import { seedDemoAccount } from '../src/seed.js';
 import { parseActivityBuffer } from '../src/ingest.js';
 import { buildValidFit } from './fitBuilder.js';
 
-const RAW_DIR = join(import.meta.dirname, '..', 'raw_data');
+const RAW_DIR = join(import.meta.dirname, '..', 'raw_data', 'workouts', 'tcx');
 const GPX_FIXTURE = readFileSync(join(import.meta.dirname, '..', 'smoke', 'fixture.gpx'));
 
 const TWO_ACTIVITY_FILES = {
