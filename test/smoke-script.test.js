@@ -51,7 +51,12 @@ function startStub({ seriesOverride, averagesOverride, listHtmlOverride } = {}) 
   const state = { deletes: [], deletedIds: new Set() };
   const goodSeries = { activityId: 999, samples: expected.series, total: expected.sampleCount };
   const goodAverages = { activityId: 999, ...expected.averages };
-  const goodHtml = `<html><body><table><tr><td>${expected.activityName}</td></tr></table></body></html>`;
+  // Healthy-list fixture mirrors the AC-33 card: no file name, just the
+  // card link plus the committed headline figures, derived from
+  // expected.json the same way scripts/smoke.mjs derives them.
+  const wantTime = `${Math.floor(expected.durationS / 60)}:${String(expected.durationS % 60).padStart(2, '0')}`;
+  const wantDist = `${(expected.distanceM / 1000).toFixed(1)} km`;
+  const goodHtml = `<html><body><div class="cards"><article class="card"><a class="card-link sport-other" href="/activities/999" aria-label="Workout, ${wantDist}"><div class="card-body"><p class="card-headline"><span>${wantDist}</span><span>${wantTime}</span></p></div></a></article></div></body></html>`;
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://stub');
     const path = url.pathname;
@@ -246,7 +251,7 @@ test('refused `SMOKE_BASE_URL` exits non-zero naming `connect` — verifies metr
   assert.match(r.stderr, /check=connect/);
 });
 
-test('list page without the activity name exits non-zero naming `ui-list` — verifies metric line 3', async () => {
+test('list page without the activity card exits non-zero naming `ui-list` — verifies metric line 3', async () => {
   const stub = await startStub({
     listHtmlOverride: '<html><body><table><tr><td>someone-elses-ride.gpx</td></tr></table></body></html>',
   });

@@ -72,6 +72,14 @@ export function loginPage({ error } = {}) {
   return layout({ title: 'Login', user: null, body });
 }
 
+function noMatchState() {
+  return `<div class="empty" data-testid="empty"><p class="empty-title">No matching activities</p><p>No activities match these filters.</p><p><a class="btn" href="/activities">Clear filters</a></p><p class="hint"><a href="/activities/upload">Upload an activity</a></p></div>`;
+}
+
+function groupNum(n) {
+  return Number(n).toLocaleString('en-US');
+}
+
 export function listPage({ activities, query, total, user, limit, offset } = {}) {
   const form = filterForm(query);
   const rows = Array.isArray(activities) ? activities : [];
@@ -79,17 +87,19 @@ export function listPage({ activities, query, total, user, limit, offset } = {})
   const lim = limit > 0 ? Math.floor(limit) : PAGE_SIZE;
   const off = offset > 0 ? Math.floor(offset) : 0;
   const pageCount = Math.ceil(count / lim);
+  const q = query || {};
+  const hasFilter = Boolean(q.type || q.from || q.to);
   let listHtml = '';
   if (rows.length === 0) {
-    listHtml = emptyState('activities');
+    listHtml = hasFilter ? noMatchState() : emptyState('activities');
   } else if (pageCount > 1) {
     const start = off + 1;
     const end = off + rows.length;
     const cards = rows.map((a) => activityCard(a)).join('');
-    listHtml = `<p class="muted">${escapeHtml(start)}–${escapeHtml(end)} of ${escapeHtml(count)}</p><div class="cards">${cards}</div>`;
+    listHtml = `<p class="muted">${escapeHtml(groupNum(start))}–${escapeHtml(groupNum(end))} of ${escapeHtml(groupNum(count))}</p><div class="cards">${cards}</div>`;
   } else {
     const cards = rows.map((a) => activityCard(a)).join('');
-    listHtml = `<p class="muted">Total: ${escapeHtml(count)}</p><div class="cards">${cards}</div>`;
+    listHtml = `<p class="muted">Total: ${escapeHtml(groupNum(count))}</p><div class="cards">${cards}</div>`;
   }
   const pager = pageCount > 1 ? pagerHtml({ total: count, limit: lim, offset: off, query }) : '';
   const body = `<h1>Activities</h1>${form}${listHtml}${pager}`;

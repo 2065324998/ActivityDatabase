@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS activities (
   lap_calories REAL,
   lap_avg_hr REAL,
   lap_max_hr REAL,
+  outline_kind TEXT,
+  outline_points TEXT,
+  avg_hr REAL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -74,6 +77,12 @@ export function openDb(dbPath = ':memory:') {
   ensureColumn(db, 'activities', 'lap_calories', 'REAL');
   ensureColumn(db, 'activities', 'lap_avg_hr', 'REAL');
   ensureColumn(db, 'activities', 'lap_max_hr', 'REAL');
+  // AC-33 card outlines and import-time average heart rate: nullable
+  // ADD COLUMN only, so every existing row stays readable with NULLs that
+  // render as the summary tile and a missing HR figure.
+  ensureColumn(db, 'activities', 'outline_kind', 'TEXT');
+  ensureColumn(db, 'activities', 'outline_points', 'TEXT');
+  ensureColumn(db, 'activities', 'avg_hr', 'REAL');
   ensureColumn(db, 'samples', 'distance_m', 'REAL');
   return db;
 }

@@ -12,6 +12,18 @@ import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w', 'distance_m'];
 
+// Card-only columns (AC-33): stored at import for the server-rendered list
+// cards and stripped from every JSON response, so GET /api/activities keeps
+// its exact shape (AC-25 guardrail).
+const CARD_INTERNAL_KEYS = ['outline_kind', 'outline_points', 'avg_hr'];
+
+function publicActivity(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = { ...row };
+  for (const k of CARD_INTERNAL_KEYS) delete out[k];
+  return out;
+}
+
 function parseLimit(value, fallback, max) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -268,7 +280,7 @@ export function buildApp({
       offset,
     });
     const { nextUrl, prevUrl } = pageLinks({ total: result.total, limit, offset, query, base: '/api/activities' });
-    return { activities: result.rows, total: result.total, limit, offset, next: nextUrl, prev: prevUrl };
+    return { activities: result.rows.map(publicActivity), total: result.total, limit, offset, next: nextUrl, prev: prevUrl };
   });
 
   app.post('/api/activities/upload', async (request, reply) => {
@@ -290,7 +302,11 @@ export function buildApp({
       // the historical single-activity shape; `activities` holds every
       // `<Activity>` row (length 1 for GPX, FIT and single-activity TCX).
       const { activities, ...activity } = result;
-      return reply.code(201).send({ ok: true, activity, activities });
+      return reply.code(201).send({
+        ok: true,
+        activity: publicActivity(activity),
+        activities: (activities || []).map(publicActivity),
+      });
     } catch (err) {
       return reply.code(err.status || 422).send({ error: err.message || 'unprocessable_file' });
     }
@@ -299,7 +315,7 @@ export function buildApp({
   app.get('/api/activities/:id', async (request, reply) => {
     const activity = services.activities.getForUser(request.user.userId, Number(request.params.id));
     if (!activity) return reply.code(404).send({ error: 'not_found' });
-    return { activity };
+    return { activity: publicActivity(activity) };
   });
 
   app.get('/api/activities/:id/series', async (request, reply) => {
@@ -393,7 +409,7 @@ export function buildApp({
       if (startVal !== undefined) patch.startedAt = startVal;
       const updated = services.activities.updateForUser(request.user.userId, id, patch);
       if (!updated) return reply.code(404).send({ error: 'not_found' });
-      return { ok: true, activity: updated };
+      return { ok: true, activity: publicActivity(updated) };
     } catch (err) {
       const msg = err.message || 'invalid';
       const status = err.status || 400;

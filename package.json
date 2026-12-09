@@ -11,7 +11,8 @@
     "test": "node --test \"test/*.test.js\"",
     "bench": "node scripts/bench.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "health": "node scripts/health-agent.js"
+    "health": "node scripts/health-agent.js",
+    "backfill:outlines": "node scripts/backfill-outlines.mjs"
   },
   "engines": {
     "node": ">=22.5.0"
