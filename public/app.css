@@ -164,11 +164,53 @@ a:hover { text-decoration-thickness: 2px; }
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 1rem;
   min-width: 0;
+  overflow: hidden;
 }
-.card-title { font-size: 1.1rem; margin: 0 0 0.5rem; overflow-wrap: break-word; }
-.card-id { color: var(--muted); font-weight: 400; font-size: 0.9rem; }
+
+/* One sport colour per card, used for the card's top edge, its icon and
+   its picture line. Each keeps at least 3:1 contrast on the white card. */
+.sport-ride { --sport-color: #1d4ed8; }
+.sport-run { --sport-color: #b91c1c; }
+.sport-swim { --sport-color: #0e7490; }
+.sport-strength { --sport-color: #6d28d9; }
+.sport-other { --sport-color: #57534c; }
+
+/* The whole card is one link to the detail page. */
+.card-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  border-top: 4px solid var(--sport-color, var(--border));
+}
+.card-link:hover .card-sport { text-decoration: underline; text-decoration-thickness: 2px; }
+.card-link:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* Picture area, about 16:9, the top half of the card. */
+.card-art { aspect-ratio: 16 / 9; background: #eef2f7; color: var(--sport-color, var(--muted)); }
+.card-art svg { display: block; width: 100%; height: 100%; }
+
+/* Summary-only (and otherwise picture-less) tile: flat sport colour. */
+.card-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background: var(--sport-color, var(--muted));
+  color: #ffffff;
+}
+.card-tile-icon svg { display: block; width: 2.5rem; height: 2.5rem; }
+.card-tile-note { font-weight: 600; font-size: 0.95rem; }
+
+.card-body { padding: 0.75rem 1rem 1rem; }
+.card-sport { display: flex; align-items: center; gap: 0.4rem; font-weight: 700; font-size: 1.05rem; margin: 0 0 0.15rem; color: var(--sport-color, var(--ink)); }
+.card-sport-icon svg { display: block; width: 1.25rem; height: 1.25rem; }
+.card-date { margin: 0 0 0.5rem; color: var(--muted); font-size: 0.9rem; }
+.card-headline { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0 0 0.5rem; font-size: 1.35rem; font-weight: 700; line-height: 1.25; }
+.card-headline span { overflow-wrap: break-word; }
+
+.card-stats { font-size: 0.85rem; }
 
 .card-stats, .stats {
   display: grid;

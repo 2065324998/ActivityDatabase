@@ -22,6 +22,7 @@ Do not edit manually without re-running ls.
 - `src/fit.js`
 - `src/gpx.js`
 - `src/ingest.js`
+- `src/outline.js` (added by AC-33: pure card-outline builder, no DB)
 - `src/server.js`
 - `src/services/` (directory)
 
@@ -33,7 +34,7 @@ Do not edit manually without re-running ls.
 - `src/services/samples.js`
 - `src/services/users.js`
 
-No other files present in `src/` at execution time. Count: 7 top-level files + 5 service files = 12 files total in `src/` tree.
+No other files present in `src/` at execution time. Count: 8 top-level files + 5 service files = 13 files total in `src/` tree.
 
 ## Landing state of dependencies
 
