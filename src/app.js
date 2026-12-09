@@ -8,7 +8,7 @@ import { createServices } from './services/index.js';
 import { getStats } from './services/dbStats.js';
 import { UNAVAILABLE_REASON } from './services/health.js';
 import { MAX_FILE_BYTES } from './constants.js';
-import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout } from './ui/templates.js';
+import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout, pageLinks, PAGE_SIZE } from './ui/templates.js';
 
 const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
 
@@ -16,6 +16,12 @@ function parseLimit(value, fallback, max) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(Math.floor(n), max);
+}
+
+function parseOffset(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.floor(n);
 }
 
 function warn(...args) {
@@ -247,16 +253,22 @@ export function buildApp({
 
   app.get('/api/activities', async (request) => {
     const { type, from, to } = request.query;
-    const limit = parseLimit(request.query.limit, 100, 1000);
-    const offset = Math.max(0, Math.floor(Number(request.query.offset) || 0));
+    const limit = parseLimit(request.query.limit, PAGE_SIZE, 1000);
+    const offset = parseOffset(request.query.offset);
+    const query = {
+      type: type ? String(type) : '',
+      from: from ? String(from) : '',
+      to: to ? String(to) : '',
+    };
     const result = services.activities.listForUser(request.user.userId, {
-      type: type ? String(type) : undefined,
-      from: from ? String(from) : undefined,
-      to: to ? String(to) : undefined,
+      type: query.type || undefined,
+      from: query.from || undefined,
+      to: query.to || undefined,
       limit,
       offset,
     });
-    return { activities: result.rows, total: result.total, limit, offset };
+    const { nextUrl, prevUrl } = pageLinks({ total: result.total, limit, offset, query, base: '/api/activities' });
+    return { activities: result.rows, total: result.total, limit, offset, next: nextUrl, prev: prevUrl };
   });
 
   app.post('/api/activities/upload', async (request, reply) => {
@@ -480,21 +492,24 @@ export function buildApp({
     // auth already checked via hook for non-public? Actually /activities not public, so hook ensures session
     const user = uiUser(request);
     const { type, from, to } = request.query || {};
-    const limit = parseLimit(request.query.limit, 100, 1000);
-    const offset = Math.max(0, Math.floor(Number(request.query.offset) || 0));
+    const limit = parseLimit(request.query.limit, PAGE_SIZE, 1000);
+    const offset = parseOffset(request.query.offset);
+    const query = { type: type ? String(type) : '', from: from ? String(from) : '', to: to ? String(to) : '' };
     const result = services.activities.listForUser(request.user.userId, {
-      type: type ? String(type) : undefined,
-      from: from ? String(from) : undefined,
-      to: to ? String(to) : undefined,
+      type: query.type || undefined,
+      from: query.from || undefined,
+      to: query.to || undefined,
       limit,
       offset,
     });
     reply.type('text/html').send(
       listPage({
         activities: result.rows,
-        query: { type: type ? String(type) : '', from: from ? String(from) : '', to: to ? String(to) : '' },
+        query,
         total: result.total,
         user,
+        limit,
+        offset,
       }),
     );
   });
