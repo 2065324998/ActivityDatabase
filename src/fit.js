@@ -13,9 +13,16 @@ import { haversineMeters } from './gpx.js';
 //   if devFlag: devNumFields(1) + devFieldDefs: num(1), size(1), index(1)
 // Data: bytes per definition total size.
 //
-// We decode only global msg 20 (record) fields:
+// We decode global msg 20 (record) fields:
 // 253 timestamp uint32 FIT epoch, 0 lat sint32 semicircles, 1 lon sint32,
-// 2 altitude uint16 scale5 offset500, 3 hr uint8, 4 cadence uint8, 6 speed uint16 /1000, 7 power uint16
+// 2 altitude uint16 scale5 offset500, 3 hr uint8, 4 cadence uint8, 5 distance uint32 /100,
+// 6 speed uint16 /1000, 7 power uint16;
+// plus global msg 18 (session) fields 2 start_time, 5 sport, 6 sub_sport, 253 timestamp;
+// plus global msg 19 (lap) fields 2 start_time, 7 total_elapsed_time /1000,
+// 8 total_timer_time /1000, 9 total_distance /100, 11 total_calories,
+// 15 avg_heart_rate, 16 max_heart_rate, 253 timestamp, 254 message_index.
+// First session wins for sport/start (multi-session fan-out is AC-32's job).
+// Lap sums beat session totals, matching the TCX lap-sum precedent.
 // Unknown fields/messages skipped, never synthesized.
 // Sentinel invalid values map to null.
 //
@@ -24,6 +31,125 @@ import { haversineMeters } from './gpx.js';
 
 export const FIT_EPOCH_OFFSET = 631065600; // seconds from FIT epoch 1989-12-31 to Unix 1970-01-01
 const SEMICIRCLE_TO_DEG = 180 / 2147483648; // 2^31
+
+// FIT profile (SDK 21.171) sport enum, global messages 18/19 field 5.
+// Lowercase names so raw_sport reads like the TCX precedent's sport value.
+const SPORT_NAMES = {
+  0: 'generic', 1: 'running', 2: 'cycling', 3: 'transition',
+  4: 'fitness_equipment', 5: 'swimming', 6: 'basketball', 7: 'soccer',
+  8: 'tennis', 9: 'american_football', 10: 'training', 11: 'walking',
+  12: 'cross_country_skiing', 13: 'alpine_skiing', 14: 'snowboarding',
+  15: 'rowing', 16: 'mountaineering', 17: 'hiking', 18: 'multisport',
+  19: 'paddling', 20: 'flying', 21: 'e_biking', 22: 'motorcycling',
+  23: 'boating', 24: 'driving', 25: 'golf', 26: 'hang_gliding',
+  27: 'horseback_riding', 28: 'hunting', 29: 'fishing', 30: 'inline_skating',
+  31: 'rock_climbing', 32: 'sailing', 33: 'ice_skating', 34: 'sky_diving',
+  35: 'snowshoeing', 36: 'snowmobiling', 37: 'stand_up_paddleboarding',
+  38: 'surfing', 39: 'wakeboarding', 40: 'water_skiing', 41: 'kayaking',
+  42: 'rafting', 43: 'windsurfing', 44: 'kitesurfing', 45: 'tactical',
+  46: 'jumpmaster', 47: 'boxing', 48: 'floor_climbing', 49: 'baseball',
+  53: 'diving', 62: 'hiit', 64: 'racket', 65: 'wheelchair_push_walk',
+  66: 'wheelchair_push_run', 67: 'meditation', 69: 'disc_golf',
+  71: 'cricket', 72: 'rugby', 73: 'hockey', 74: 'lacrosse',
+  75: 'volleyball', 76: 'water_tubing', 77: 'wakesurfing',
+  80: 'mixed_martial_arts', 82: 'snorkeling', 83: 'dance',
+  84: 'jump_rope', 254: 'all',
+};
+
+// FIT profile sub-sport enum, global messages 18/19 field 6.
+const SUB_SPORT_NAMES = {
+  0: 'generic', 1: 'treadmill', 2: 'street', 3: 'trail', 4: 'track',
+  5: 'spin', 6: 'indoor_cycling', 7: 'road', 8: 'mountain',
+  9: 'downhill', 10: 'recumbent', 11: 'cyclocross', 12: 'hand_cycling',
+  13: 'track_cycling', 14: 'indoor_rowing', 15: 'elliptical',
+  16: 'stair_climbing', 17: 'lap_swimming', 18: 'open_water',
+  19: 'flexibility_training', 20: 'strength_training', 21: 'warm_up',
+  22: 'match', 23: 'exercise', 24: 'challenge', 25: 'indoor_skiing',
+  26: 'cardio_training', 27: 'indoor_walking', 28: 'e_bike_fitness',
+  29: 'bmx', 30: 'casual_walking', 31: 'speed_walking',
+  32: 'bike_to_run_transition', 33: 'run_to_bike_transition',
+  34: 'swim_to_bike_transition', 35: 'atv', 36: 'motocross',
+  37: 'backcountry', 38: 'resort', 39: 'rc_drone', 40: 'wingsuit',
+  41: 'whitewater', 42: 'skate_skiing', 43: 'yoga', 44: 'pilates',
+  45: 'indoor_running', 46: 'gravel_cycling', 47: 'e_bike_mountain',
+  48: 'commuting', 49: 'mixed_surface', 50: 'navigate', 51: 'track_me',
+  52: 'map', 53: 'single_gas_diving', 54: 'multi_gas_diving',
+  55: 'gauge_diving', 56: 'apnea_diving', 57: 'apnea_hunting',
+  58: 'virtual_activity', 59: 'obstacle', 62: 'breathing',
+  65: 'sail_race', 67: 'ultra', 68: 'indoor_climbing', 69: 'bouldering',
+  70: 'hiit', 73: 'amrap', 74: 'emom', 75: 'tabata', 84: 'pickleball',
+  85: 'padel', 86: 'indoor_wheelchair_walk', 87: 'indoor_wheelchair_run',
+  88: 'indoor_hand_cycling', 94: 'squash', 95: 'badminton',
+  96: 'racquetball', 97: 'table_tennis', 110: 'fly_canopy',
+  111: 'fly_paraglide', 112: 'fly_paramotor', 113: 'fly_pressurized',
+  114: 'fly_navigate', 115: 'fly_timer', 116: 'fly_altimeter',
+  117: 'fly_wx', 118: 'fly_vfr', 119: 'fly_ifr', 254: 'all',
+};
+
+function sportName(raw) {
+  if (raw == null) return null;
+  if (Object.hasOwn(SPORT_NAMES, raw)) return SPORT_NAMES[raw];
+  return `sport_${raw}`;
+}
+
+function subSportName(raw) {
+  if (raw == null) return null;
+  if (Object.hasOwn(SUB_SPORT_NAMES, raw)) return SUB_SPORT_NAMES[raw];
+  return null;
+}
+
+function fitTimestampToMs(raw) {
+  if (raw == null || !Number.isFinite(raw)) return null;
+  const ms = (raw + FIT_EPOCH_OFFSET) * 1000;
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+// Companion to sumLapTotals in src/gpx.js (kept separate per the
+// export-count gate there): sums FIT lap (19) totals with the same
+// null-never-zero rules — avgHr is the mean of laps that carry one,
+// maxHr the max of those that carry one. Per-lap time prefers
+// total_elapsed_time (7, includes pauses, like TCX TotalTimeSeconds)
+// over total_timer_time (8).
+function sumFitLapTotals(laps) {
+  const list = Array.isArray(laps) ? laps : [];
+  let timeS = null;
+  let distanceM = null;
+  let calories = null;
+  let avgHr = null;
+  let maxHr = null;
+  if (list.length > 0) {
+    let t = 0;
+    let tHas = false;
+    let d = 0;
+    let dHas = false;
+    let c = 0;
+    let cHas = false;
+    const avgs = [];
+    const maxs = [];
+    for (const lap of list) {
+      if (lap.timeS != null) {
+        t += lap.timeS;
+        tHas = true;
+      }
+      if (lap.distanceM != null) {
+        d += lap.distanceM;
+        dHas = true;
+      }
+      if (lap.calories != null) {
+        c += lap.calories;
+        cHas = true;
+      }
+      if (lap.avgHr != null) avgs.push(lap.avgHr);
+      if (lap.maxHr != null) maxs.push(lap.maxHr);
+    }
+    timeS = tHas ? t : null;
+    distanceM = dHas ? d : null;
+    calories = cHas ? c : null;
+    avgHr = avgs.length > 0 ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null;
+    maxHr = maxs.length > 0 ? Math.max(...maxs) : null;
+  }
+  return { timeS, distanceM, calories, avgHr, maxHr, lapCount: list.length };
+}
 
 // Base type ids (low 5 bits)
 const BASE_TYPES = {
@@ -359,6 +485,10 @@ export function parseFit(buffer) {
 
     let hr = get(3);
     let cad = get(4);
+    // Device cumulative distance, scale 100. A real 0 at the workout start
+    // stays 0; a missing or invalid field stays null, never a filled 0.
+    let dist = get(5);
+    if (dist != null) dist = dist / 100;
     let speed = get(6);
     if (speed != null) speed = speed / 1000;
     let power = get(7);
@@ -375,8 +505,6 @@ export function parseFit(buffer) {
 
     const elapsed = tMs != null && firstDateMs != null ? (tMs - firstDateMs) / 1000 : null;
 
-    // The records parsed here carry no per-point distance: null, never 0.
-    // The key stays present so every format shares one sample shape.
     samples.push({
       seq,
       t: tIso,
@@ -388,13 +516,62 @@ export function parseFit(buffer) {
       speed_mps: speed,
       cadence: cad,
       power_w: power,
-      distance_m: null,
+      distance_m: dist,
     });
     seq++;
   }
 
+  // Session (18) and lap (19) decode, shared by every return below so a
+  // record-less file still carries its sport, start and lap totals.
+  const sessions = [];
+  const lapRows = [];
+  for (const rec of rawRecords) {
+    if (rec.globalNum !== 18 && rec.globalNum !== 19) continue;
+    const fm = rec.fieldMap;
+    const val = (num) => {
+      const entry = fm.get(num);
+      return entry ? entry.mapped : null;
+    };
+    if (rec.globalNum === 18) {
+      sessions.push({
+        sport: sportName(val(5)),
+        subSport: subSportName(val(6)),
+        startMs: fitTimestampToMs(val(2)),
+      });
+    } else {
+      const elapsed = val(7);
+      const timer = val(8);
+      const lapDist = val(9);
+      lapRows.push({
+        timeS: elapsed != null ? elapsed / 1000 : timer != null ? timer / 1000 : null,
+        distanceM: lapDist != null ? lapDist / 100 : null,
+        calories: val(11),
+        avgHr: val(15),
+        maxHr: val(16),
+      });
+    }
+  }
+  const session = sessions.length > 0 ? sessions[0] : null;
+  const lapTotals = sumFitLapTotals(lapRows);
+  // raw_sport is the file sport, plus the sub-sport when it says more than
+  // generic: bare `running`, never `running/` or `running/null`.
+  const rawSport =
+    session?.sport != null
+      ? session.subSport != null && session.subSport !== 'generic'
+        ? `${session.sport}/${session.subSport}`
+        : session.sport
+      : null;
+  const startedAtMs = session?.startMs ?? firstDateMs ?? null;
+  const fit = {
+    sport: session?.sport ?? null,
+    subSport: session?.subSport ?? null,
+    rawSport,
+    startedAtMs,
+    lapTotals,
+  };
+
   if (samples.length === 0) {
-    return { samples: [], distanceM: null, durationS: null, parseStatus: 'empty' };
+    return { samples: [], distanceM: null, durationS: null, parseStatus: 'empty', fit };
   }
 
   // duration from first to last timestamp
@@ -426,7 +603,7 @@ export function parseFit(buffer) {
   }
   if (!hasPos) distanceM = null;
 
-  return { samples, distanceM, durationS, parseStatus: 'parsed' };
+  return { samples, distanceM, durationS, parseStatus: 'parsed', fit };
 }
 
 function decodeDataFields(dataSection, offset, def) {
