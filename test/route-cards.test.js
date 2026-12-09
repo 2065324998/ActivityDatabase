@@ -387,9 +387,12 @@ test('ingest: raw_data/ files are only read, never written', async () => {
 
   const up = await apiUpload(cookie, name, readFileSync(full));
   assert.equal(up.statusCode, 201, up.body);
-  // A FIT file with no caller type falls back to the Workout label.
+  // The card is labelled from the type the import gave the file (since AC-31,
+  // the FIT session's sport); anything but ride or run reads "Workout".
+  const type = up.json().activity.type;
+  const label = { ride: 'Ride', run: 'Run' }[type] ?? 'Workout';
   const page = await app.inject({ method: 'GET', url: '/activities', headers: { cookie, accept: 'text/html' } });
-  assert.ok(page.body.includes('Workout'), 'pre-AC-31 FIT card falls back to Workout');
+  assert.ok(page.body.includes(label), `FIT card of type ${type} shows ${label}`);
 
   assert.equal(readdirSync(fitDir).length, beforeFiles, 'no file added or removed under raw_data/');
   const afterStat = statSync(full);
