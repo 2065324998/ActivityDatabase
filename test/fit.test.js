@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseFit, inspectFit, FIT_EPOCH_OFFSET } from '../src/fit.js';
+import { parseActivityBuffer } from '../src/ingest.js';
 import {
   buildFitBuffer,
   RECORD_DEFS,
+  RECORD_DEFS_WITH_DISTANCE,
+  SESSION_DEFS,
   encodeSemicircle,
   buildValidFit,
   buildEmptyFit,
+  buildSessionFit,
 } from './fitBuilder.js';
 
 // Helper to assert throws with specific message inclusion
@@ -399,6 +403,46 @@ test('unit: inspectFit still gates bad files', () => {
   assertThrows(() => parseFit(defOnly), 'fit_undefined_local');
 });
 
+test('unit: session decodes sport, sub-sport, rawSport and start time', () => {
+  const buf = buildSessionFit({
+    session: { sport: 2, subSport: 58, startFitTs: 1000000, endFitTs: 1000600 },
+  });
+  const parsed = parseFit(buf);
+  assert.equal(parsed.samples.length, 0);
+  assert.equal(parsed.fit.sport, 'cycling');
+  assert.equal(parsed.fit.subSport, 'virtual_activity');
+  assert.equal(parsed.fit.rawSport, 'cycling/virtual_activity');
+  assert.equal(parsed.fit.startedAtMs, (1000000 + FIT_EPOCH_OFFSET) * 1000);
+  assert.equal(parsed.fit.lapTotals.lapCount, 0);
+});
+
+test('unit: rawSport is bare sport when sub-sport is generic or missing', () => {
+  const generic = parseFit(
+    buildSessionFit({ session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 } }),
+  );
+  assert.equal(generic.fit.rawSport, 'running');
+  const missing = parseFit(
+    buildSessionFit({ session: { sport: 1, startFitTs: 1000000, endFitTs: 1000600 } }),
+  );
+  assert.equal(missing.fit.rawSport, 'running');
+  assert.equal(missing.fit.subSport, null);
+});
+
+test('unit: first session wins for multi-session files', () => {
+  // Two session messages back to back: running first, cycling second.
+  const buf = buildFitBuffer({
+    definitions: [{ localNum: 0, globalNum: 18, fieldDefs: SESSION_DEFS, arch: 0 }],
+    records: [
+      { localNum: 0, values: { 253: 1000600, 2: 1000000, 5: 1, 6: 0, 7: 0, 8: 0, 9: 0, 11: 0 } },
+      { localNum: 0, values: { 253: 1001200, 2: 1000600, 5: 2, 6: 7, 7: 0, 8: 0, 9: 0, 11: 0 } },
+    ],
+  });
+  const parsed = parseFit(buf);
+  assert.equal(parsed.fit.sport, 'running');
+  assert.equal(parsed.fit.rawSport, 'running');
+  assert.equal(parsed.fit.startedAtMs, (1000000 + FIT_EPOCH_OFFSET) * 1000);
+});
+
 test('unit: altitude scale 5 offset 500 and speed /1000 conversion', () => {
   const definitions = [{ localNum: 0, globalNum: 20, fieldDefs: RECORD_DEFS.full, arch: 0 }];
   const records = [
@@ -420,4 +464,146 @@ test('unit: altitude scale 5 offset 500 and speed /1000 conversion', () => {
   const parsed = parseFit(buf);
   assert.equal(parsed.samples[0].ele_m, 100);
   assert.equal(parsed.samples[0].speed_mps, 2.5);
+});
+
+test('unit: record distance field 5 scale 100, real 0 stays 0', () => {
+  const buf = buildSessionFit({
+    session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000180 },
+    records: [
+      { 253: 1000000, 0: encodeSemicircle(51.0), 1: encodeSemicircle(0.0), 2: 600 * 5, 3: 120, 4: 80, 6: 2000, 7: 150, 5: 0 },
+      { 253: 1000060, 0: encodeSemicircle(51.001), 1: encodeSemicircle(0.0), 2: 601 * 5, 3: 130, 4: 82, 6: 2100, 7: 160, 5: 12345 },
+    ],
+    recordDefs: RECORD_DEFS_WITH_DISTANCE,
+  });
+  const parsed = parseFit(buf);
+  assert.equal(parsed.samples.length, 2);
+  assert.equal(parsed.samples[0].distance_m, 0, 'a real device 0 stays 0');
+  assert.equal(parsed.samples[1].distance_m, 123.45);
+});
+
+test('unit: missing or invalid record distance stays null, never 0', () => {
+  const withoutField = parseFit(
+    buildSessionFit({
+      session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000060 },
+      records: [
+        { 253: 1000000, 0: encodeSemicircle(51.0), 1: encodeSemicircle(0.0), 2: 600 * 5, 3: 120, 4: 80, 6: 2000, 7: 150 },
+      ],
+    }),
+  );
+  assert.equal(withoutField.samples[0].distance_m, null);
+  const invalid = parseFit(
+    buildSessionFit({
+      session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000060 },
+      records: [
+        { 253: 1000000, 0: encodeSemicircle(51.0), 1: encodeSemicircle(0.0), 2: 600 * 5, 3: 120, 4: 80, 6: 2000, 7: 150, 5: 0xFFFFFFFF },
+      ],
+      recordDefs: RECORD_DEFS_WITH_DISTANCE,
+    }),
+  );
+  assert.equal(invalid.samples[0].distance_m, null);
+});
+
+test('unit: multi-lap sums match the TCX precedent, missing stays null', () => {
+  const buf = buildSessionFit({
+    session: { sport: 1, subSport: 3, startFitTs: 1000000, endFitTs: 1000600 },
+    laps: [
+      { startFitTs: 1000000, endFitTs: 1000300, timeS: 300, distanceM: 1000, calories: 100, avgHr: 120, maxHr: 150 },
+      { startFitTs: 1000300, endFitTs: 1000600, timeS: 300, distanceM: 2000, calories: 200, avgHr: 140, maxHr: 170 },
+    ],
+  });
+  const parsed = parseFit(buf);
+  assert.deepEqual(parsed.fit.lapTotals, {
+    timeS: 600,
+    distanceM: 3000,
+    calories: 300,
+    avgHr: 130,
+    maxHr: 170,
+    lapCount: 2,
+  });
+  const noHr = parseFit(buildSessionFit({ session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 } }));
+  assert.equal(noHr.fit.lapTotals.lapCount, 0);
+  assert.equal(noHr.fit.lapTotals.avgHr, null);
+  assert.equal(noHr.fit.lapTotals.distanceM, null);
+});
+
+test('unit: ingest maps running to run, cycling to ride, swimming to other with raw kept', () => {
+  const run = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({ session: { sport: 1, subSport: 1, startFitTs: 1000000, endFitTs: 1000600 } }),
+  });
+  assert.equal(run.normalizedType, 'run');
+  assert.equal(run.rawSport, 'running/treadmill');
+  const ride = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({ session: { sport: 2, subSport: 6, startFitTs: 1000000, endFitTs: 1000600 } }),
+  });
+  assert.equal(ride.normalizedType, 'ride');
+  assert.equal(ride.rawSport, 'cycling/indoor_cycling');
+  const swim = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({ session: { sport: 5, subSport: 17, startFitTs: 1000000, endFitTs: 1000600 } }),
+  });
+  assert.equal(swim.normalizedType, 'other', 'swimming is other, never swim');
+  assert.equal(swim.rawSport, 'swimming/lap_swimming');
+  const unknown = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({ session: { sport: 52, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 } }),
+  });
+  assert.equal(unknown.normalizedType, 'other');
+  assert.equal(unknown.rawSport, 'sport_52');
+});
+
+test('unit: startedAt prefers session start, else first record, else null; caller wins', () => {
+  const expectedSession = new Date((1000000 + FIT_EPOCH_OFFSET) * 1000).toISOString();
+  const withSession = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({
+      session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 },
+      records: [
+        { 253: 1000010, 0: encodeSemicircle(51.0), 1: encodeSemicircle(0.0), 2: 600 * 5, 3: 120, 4: 80, 6: 2000, 7: 150 },
+      ],
+    }),
+  });
+  assert.equal(withSession.startedAt, expectedSession);
+  const noSession = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildFitBuffer({
+      definitions: [{ localNum: 0, globalNum: 20, fieldDefs: RECORD_DEFS.full, arch: 0 }],
+      records: [
+        { localNum: 0, values: { 253: 1000010, 0: encodeSemicircle(51.0), 1: encodeSemicircle(0.0), 2: 600 * 5, 3: 120, 4: 80, 6: 2000, 7: 150 } },
+      ],
+    }),
+  });
+  assert.equal(noSession.startedAt, new Date((1000010 + FIT_EPOCH_OFFSET) * 1000).toISOString());
+  assert.equal(noSession.normalizedType, 'other');
+  assert.equal(noSession.rawSport, null);
+  const neither = parseActivityBuffer({ filename: 'a.fit', buffer: buildEmptyFit() });
+  assert.equal(neither.startedAt, null);
+  assert.equal(neither.parseStatus, 'empty');
+  const caller = parseActivityBuffer({
+    filename: 'a.fit',
+    buffer: buildSessionFit({ session: { sport: 2, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 } }),
+    type: 'run',
+    startedAt: '2026-11-20T07:00:00.000Z',
+  });
+  assert.equal(caller.normalizedType, 'run', 'explicit caller type wins');
+  assert.equal(caller.rawSport, 'cycling', 'the file sport value is still kept');
+  assert.equal(caller.startedAt, '2026-11-20T07:00:00.000Z', 'explicit caller time wins');
+});
+
+test('unit: laps without records import as summary-only with totals, not empty', () => {
+  const buf = buildSessionFit({
+    session: { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1004680 },
+    laps: [
+      { startFitTs: 1000000, endFitTs: 1004680, timeS: 4680, distanceM: 16093.44, calories: 1056 },
+    ],
+  });
+  const parsed = parseActivityBuffer({ filename: 'a.fit', buffer: buf });
+  assert.equal(parsed.parseStatus, 'summary');
+  assert.equal(parsed.samples.length, 0);
+  assert.equal(parsed.distanceM, 16093.44);
+  assert.equal(parsed.durationS, 4680);
+  assert.equal(parsed.normalizedType, 'run');
+  assert.equal(parsed.lapTotals.lapCount, 1);
+  assert.equal(parsed.lapTotals.avgHr, null);
 });

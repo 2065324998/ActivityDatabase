@@ -238,3 +238,91 @@ export function buildEmptyFit() {
   buf.write('.FIT', 8, 'ascii');
   return buf;
 }
+
+// Session (18) and lap (19) definition layouts for tests only.
+// Raw values are pre-scale (elapsed ms x1000, distance cm x100).
+export const SESSION_DEFS = [
+  { fieldNum: 253, size: 4, baseType: 6 }, // timestamp uint32
+  { fieldNum: 2, size: 4, baseType: 6 }, // start_time uint32
+  { fieldNum: 5, size: 1, baseType: 0 }, // sport enum
+  { fieldNum: 6, size: 1, baseType: 0 }, // sub_sport enum
+  { fieldNum: 7, size: 4, baseType: 6 }, // total_elapsed_time scale 1000
+  { fieldNum: 8, size: 4, baseType: 6 }, // total_timer_time scale 1000
+  { fieldNum: 9, size: 4, baseType: 6 }, // total_distance scale 100
+  { fieldNum: 11, size: 2, baseType: 4 }, // total_calories uint16
+];
+
+export const LAP_DEFS = [
+  { fieldNum: 253, size: 4, baseType: 6 }, // timestamp uint32
+  { fieldNum: 254, size: 2, baseType: 4 }, // message_index uint16
+  { fieldNum: 2, size: 4, baseType: 6 }, // start_time uint32
+  { fieldNum: 7, size: 4, baseType: 6 }, // total_elapsed_time scale 1000
+  { fieldNum: 8, size: 4, baseType: 6 }, // total_timer_time scale 1000
+  { fieldNum: 9, size: 4, baseType: 6 }, // total_distance scale 100
+  { fieldNum: 11, size: 2, baseType: 4 }, // total_calories uint16
+  { fieldNum: 15, size: 1, baseType: 2 }, // avg_heart_rate uint8
+  { fieldNum: 16, size: 1, baseType: 2 }, // max_heart_rate uint8
+];
+
+// Record layout with device distance (field 5, uint32, scale 100).
+export const RECORD_DEFS_WITH_DISTANCE = [
+  ...RECORD_DEFS.full,
+  { fieldNum: 5, size: 4, baseType: 6 },
+];
+
+// Compose a file from one session plus laps plus records. Lap entries take
+// human units ({ timeS, distanceM, calories, avgHr, maxHr, startFitTs,
+// endFitTs }); session takes { sport, subSport, startFitTs, endFitTs }.
+// Records use RECORD_DEFS.full values as-is; pass recordDefs to override.
+export function buildSessionFit({
+  session = { sport: 1, subSport: 0, startFitTs: 1000000, endFitTs: 1000600 },
+  laps = [],
+  records = [],
+  recordDefs = RECORD_DEFS.full,
+} = {}) {
+  // A session without a sub-sport omits field 6 from the definition itself:
+  // the builder fills missing values with 0, which would read as generic.
+  const sessionDefs =
+    session && session.subSport === undefined
+      ? SESSION_DEFS.filter((fd) => fd.fieldNum !== 6)
+      : SESSION_DEFS;
+  const definitions = [
+    { localNum: 0, globalNum: 18, fieldDefs: sessionDefs, arch: 0 },
+    { localNum: 1, globalNum: 19, fieldDefs: LAP_DEFS, arch: 0 },
+    { localNum: 2, globalNum: 20, fieldDefs: recordDefs, arch: 0 },
+  ];
+  const fileRecords = [];
+  if (session) {
+    const values = {
+      253: session.endFitTs,
+      2: session.startFitTs,
+      5: session.sport,
+      7: 0,
+      8: 0,
+      9: 0,
+      11: 0,
+    };
+    if (session.subSport !== undefined) values[6] = session.subSport;
+    fileRecords.push({ localNum: 0, values });
+  }
+  laps.forEach((lap, i) => {
+    fileRecords.push({
+      localNum: 1,
+      values: {
+        253: lap.endFitTs,
+        254: i,
+        2: lap.startFitTs,
+        7: Math.round((lap.timeS ?? 0) * 1000),
+        8: Math.round((lap.timeS ?? 0) * 1000),
+        9: Math.round((lap.distanceM ?? 0) * 100),
+        11: lap.calories ?? 0,
+        15: lap.avgHr ?? 0xFF,
+        16: lap.maxHr ?? 0xFF,
+      },
+    });
+  });
+  for (const r of records) {
+    fileRecords.push({ localNum: 2, values: r });
+  }
+  return buildFitBuffer({ definitions, records: fileRecords });
+}

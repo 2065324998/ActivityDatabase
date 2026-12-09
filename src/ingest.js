@@ -28,6 +28,16 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
   let normalizedType = normalizeActivityType(type);
   startedAt = startedAtProvided ? startedAt : null;
 
+  // Explicit FIT sport map: only run and ride survive as types, everything
+  // else stays `other` with its name kept in raw_sport. This deliberately
+  // does NOT reuse normalizeActivityType, which returns swim/walk/hike.
+  const fitActivityType = (sport) => {
+    const s = String(sport ?? '').trim().toLowerCase();
+    if (s === 'running') return 'run';
+    if (s === 'cycling') return 'ride';
+    return 'other';
+  };
+
   if (format === 'fit') {
     try {
       inspectFit(buffer);
@@ -50,6 +60,31 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
       durationS = null;
     }
     parseStatus = parsed.parseStatus;
+    const fit = parsed.fit ?? { sport: null, subSport: null, rawSport: null, startedAtMs: null, lapTotals: null };
+    const fitLapTotals = fit.lapTotals ?? { timeS: null, distanceM: null, calories: null, avgHr: null, maxHr: null, lapCount: 0 };
+    rawSport = fit.rawSport;
+    lapTotals = fitLapTotals;
+    // File sport and session start apply unless the caller passed a value:
+    // an explicit caller type/startedAt always wins.
+    if (!typeProvided) normalizedType = fitActivityType(fit.sport);
+    if (!startedAtProvided) startedAt = fit.startedAtMs != null ? new Date(fit.startedAtMs).toISOString() : null;
+    // Distance authority, mirroring the TCX branch: the haversine series sum
+    // stays primary whenever any point carries a position (device per-sample
+    // distance is kept on the samples, never summed into the file total);
+    // lap sums fill nulls only, never 0s. With no positioned point the
+    // series cannot measure distance, so the file's own lap sums are
+    // authoritative for duration and distance instead.
+    const positionedCount = samples.filter((s) => s.lat != null && s.lon != null).length;
+    if (positionedCount > 0) {
+      if (durationS == null) durationS = fitLapTotals.timeS ?? null;
+      if (distanceM == null) distanceM = fitLapTotals.distanceM ?? null;
+    } else {
+      if (fitLapTotals.timeS != null) durationS = fitLapTotals.timeS;
+      if (fitLapTotals.distanceM != null) distanceM = fitLapTotals.distanceM;
+    }
+    // A FIT file with no record messages but lap totals imports as a
+    // summary-only workout, never discarded or shown as empty.
+    if (samples.length === 0 && (fitLapTotals.lapCount ?? 0) > 0) parseStatus = 'summary';
   } else {
     let parsed;
     try {
