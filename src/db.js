@@ -113,23 +113,9 @@ export function tableExists(db, name) {
   return db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
 }
 
-// Seed ledger helpers (AC-30). `recordSeedFile` runs in autocommit when the
-// seed loop reports an unreadable file; the success row is instead written
-// inline by `uploadForUser` inside the activity transaction (see
-// src/services/activities.js), so it must stay a plain INSERT there: a
+// Seed ledger rows are read and written by helpers in src/seed.js (kept
+// there so this module's export surface stays unchanged). The success row
+// itself is written inline by `uploadForUser` inside the activity
+// transaction (see src/services/activities.js) as a plain INSERT: a
 // duplicate path fails the whole transaction instead of adding a second
 // activity row.
-export function recordSeedFile(db, { path, status, reason = null, activityCount = 0 }) {
-  db.prepare(
-    `INSERT OR REPLACE INTO seed_files (path, status, reason, activity_count)
-     VALUES (?, ?, ?, ?)`,
-  ).run(path, status, reason, activityCount);
-}
-
-export function getSeedFile(db, path) {
-  return db.prepare('SELECT path, status, reason, activity_count FROM seed_files WHERE path = ?').get(path) ?? null;
-}
-
-export function listSeedFiles(db) {
-  return db.prepare('SELECT path, status, reason, activity_count FROM seed_files ORDER BY path').all();
-}

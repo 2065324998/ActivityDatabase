@@ -24,7 +24,26 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getSeedFile, listSeedFiles, recordSeedFile } from './db.js';
+// Seed ledger helpers live here (not in src/db.js) so db.js keeps its
+// 4-export surface. `recordSeedFile` runs in autocommit when the seed loop
+// reports an unreadable file; the success row is instead written inline by
+// `uploadForUser` inside the activity transaction (see
+// src/services/activities.js) as a plain INSERT: a duplicate path fails
+// the whole transaction instead of adding a second activity row.
+export function recordSeedFile(db, { path, status, reason = null, activityCount = 0 }) {
+  db.prepare(
+    `INSERT OR REPLACE INTO seed_files (path, status, reason, activity_count)
+     VALUES (?, ?, ?, ?)`,
+  ).run(path, status, reason, activityCount);
+}
+
+export function getSeedFile(db, path) {
+  return db.prepare('SELECT path, status, reason, activity_count FROM seed_files WHERE path = ?').get(path) ?? null;
+}
+
+export function listSeedFiles(db) {
+  return db.prepare('SELECT path, status, reason, activity_count FROM seed_files ORDER BY path').all();
+}
 
 export const DEMO_EMAIL_DEFAULT = 'demo@example.com';
 export const DEMO_PASSWORD_DEFAULT = 'demo-password';

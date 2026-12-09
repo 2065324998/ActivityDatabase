@@ -17,8 +17,7 @@ import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildApp } from '../src/app.js';
-import { seedDemoAccount, collectWorkoutFiles, isSeededLayout } from '../src/seed.js';
-import { listSeedFiles, recordSeedFile } from '../src/db.js';
+import { seedDemoAccount, collectWorkoutFiles, isSeededLayout, listSeedFiles, recordSeedFile } from '../src/seed.js';
 import { parseFit } from '../src/fit.js';
 import { buildValidFit } from './fitBuilder.js';
 
