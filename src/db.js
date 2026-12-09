@@ -55,6 +55,21 @@ CREATE TABLE IF NOT EXISTS samples (
 CREATE INDEX IF NOT EXISTS idx_activities_user_started ON activities(user_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_activities_type ON activities(type);
 CREATE INDEX IF NOT EXISTS idx_samples_activity_seq ON samples(activity_id, seq);
+
+-- Demo-seed ledger (AC-30): one row per finished seed file, keyed by the
+-- path relative to the seed dir (for example workouts/fit/a.fit in the
+-- new layout, or a bare basename in flat ACTIVITY_SEED_DIR mode).
+-- A path is never imported twice: the import loop skips recorded paths,
+-- and the success row is written inside the same transaction as the
+-- activity rows, so a crash either reimports one file or skips it, and
+-- never records an import that did not commit.
+CREATE TABLE IF NOT EXISTS seed_files (
+  path TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  reason TEXT,
+  activity_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 export function openDb(dbPath = ':memory:') {
@@ -106,3 +121,10 @@ export function createUser(db, email, passwordHash) {
 export function tableExists(db, name) {
   return db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
 }
+
+// Seed ledger rows are read and written by helpers in src/seed.js (kept
+// there so this module's export surface stays unchanged). The success row
+// itself is written inline by `uploadForUser` inside the activity
+// transaction (see src/services/activities.js) as a plain INSERT: a
+// duplicate path fails the whole transaction instead of adding a second
+// activity row.

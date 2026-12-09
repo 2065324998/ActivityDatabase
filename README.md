@@ -4,10 +4,13 @@ Users sign up with email/password, upload Garmin activity files
 (`.gpx`, `.fit`, `.tcx`), and query them by user, date, and
 activity type. Raw files are stored byte-for-byte. GPX/TCX files
 are parsed into time-series samples (time, position, elevation,
-heart rate, speed, cadence, power where present). FIT files are
-stored and header-checked in v1; full FIT record parsing is a
-tracked spike, not faked — see `docs/decisions.md` and
-`src/fit.js`.
+heart rate, speed, cadence, power where present). FIT record
+messages are parsed the same way (timestamp, position, altitude,
+heart rate, cadence, speed, power where present) — see
+`docs/decisions.md` and `src/fit.js`. In the bundled export
+3,030 of the 3,046 `raw_data/workouts/fit` files carry
+trackpoints; 12 have none and import as `empty`, and 4 truncated
+files fail header validation and are reported as `fit_truncated`.
 
 ## What is implemented (v1 scaffold)
 
@@ -57,21 +60,27 @@ startup and sessions do not survive a restart),
 ## Demo account (fresh installs)
 
 When the app starts on a database with no users, it creates a
-demo account and imports every activity file (`.gpx`, `.fit`,
-`.tcx`) in the repo's `raw_data/` folder through the same
-ingest path an upload uses, so `/activities` lists them with
-their series and averages straight after logging in.
+demo account and imports every workout file (`.gpx`, `.fit`,
+`.tcx`) under the repo's `raw_data/workouts/` folder through the
+same ingest path an upload uses, so `/activities` lists them with
+their series and averages straight after logging in. The server
+starts accepting traffic first and the import continues in the
+background; a restart resumes an unfinished import without
+importing any file twice.
 
 - Login with email `demo@example.com` and password
   `demo-password`. These defaults are dummy data for local
   exploration, not secrets. Override them with `DEMO_EMAIL`
   and `DEMO_PASSWORD`.
-- It runs once: never on a database that already has a user,
-  and never twice. Set `ACTIVITY_SEED=0` to turn it off.
-- To add demo data, drop files into `raw_data/` before first
-  boot. Seed files are only read, never moved, changed or
-  deleted. An unparseable file is skipped with a warning
-  naming it while the other files still import.
+- It runs once per file: never on a database that already has a
+  non-demo user, and never twice for the same file. Set
+  `ACTIVITY_SEED=0` to turn it off.
+- To add demo data, drop files into `raw_data/workouts/` before
+  first boot (any subfolder works). Seed files are only read,
+  never moved, changed or deleted. An unparseable file is skipped
+  with a warning naming it and its reason while the other files
+  still import. Files under `raw_data/health`, `metrics`,
+  `summaries`, `routes` and `plans` are never imported.
 
 ## Test
 
@@ -130,9 +139,10 @@ curl -s -b cookies.txt "http://127.0.0.1:3001/api/activities/1/series?limit=10"
   back.
 - No passwords, tokens, or session secrets are stored in
   the repo, logs, or issue bodies. Sessions are cookies only.
-- A missing or blocked source is never faked: FIT time
-  series are empty until the parser spike lands, and the
-  activity records `parse_status: "needs-parser"` so the
-  gap stays visible.
+- A missing or blocked source is never faked: a file with no
+  decodable trackpoints imports with `parse_status: "empty"` (or
+  `"summary"` when its TCX laps carry totals) so the gap stays
+  visible, and an unreadable file is skipped with its reason
+  instead of inventing data.
 - This repo is public. Never commit user data, uploaded
   files, databases, or `.env` files to it.

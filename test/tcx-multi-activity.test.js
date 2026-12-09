@@ -158,6 +158,7 @@ test('src/seed.js seeds 113 rows and reload still shows 113', async () => {
   try {
     const result = seedDemoAccount({ db: seeded.db, services: seeded.services, opts: { seedDir: RAW_DIR }, env: {} });
     assert.equal(result.seeded, true);
+    await result.preload;
     assert.equal(result.imported.length, 113);
     assert.equal(seeded.db.prepare('SELECT COUNT(*) AS n FROM activities').get().n, 113);
 
