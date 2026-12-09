@@ -15,6 +15,12 @@ they hold. Files keep their export names and bytes; nothing is converted.
 | `routes` | 9 FIT courses (type 6), 1,804 FIT segment lists (type 35) and the courses JSON | uploaded-files zips, `DI-Connect-Routing` |
 | `plans` | 84 FIT planned workouts (type 5), `*_workout.json` and `*_trainingPlan.json` | uploaded-files zips, `DI-Connect-Fitness` |
 
+Demo seed: a fresh database imports only `workouts/` (`.gpx`, `.fit`,
+`.tcx`, any subfolder) — 109 TCX files become 113 activities and every
+readable FIT file becomes one activity. The 4 cut-off files below are
+reported with reason `fit_truncated`; the 12 trackpoint-less files import
+as `empty`. Nothing else in this folder is ever imported.
+
 Known gaps in the export itself:
 
 - 4 files in `workouts/fit` are cut off: their headers promise 100–325 KB but

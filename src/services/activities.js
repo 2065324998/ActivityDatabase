@@ -228,7 +228,7 @@ export function createActivityService({ db, uploadsRoot }) {
       });
     },
 
-    uploadForUser(userId, { filename, buffer, type, startedAt }) {
+    uploadForUser(userId, { filename, buffer, type, startedAt, seedPath } = {}) {
       // Service-time stat: covers parse plus file write plus inserts,
       // not database time alone.
       return timed('activity-insert', () => {
@@ -395,6 +395,17 @@ export function createActivityService({ db, uploadsRoot }) {
               lap_avg_hr: lap.avgHr ?? null,
               lap_max_hr: lap.maxHr ?? null,
             });
+          }
+          // Demo-seed ledger (AC-30): the success row commits atomically
+          // with the activity rows. A crash before COMMIT reimports the
+          // file on restart; a crash after COMMIT skips it. The plain
+          // INSERT (not OR REPLACE) turns a double-import race into a
+          // rolled-back transaction instead of duplicate activity rows.
+          if (seedPath != null) {
+            db.prepare(
+              `INSERT INTO seed_files (path, status, reason, activity_count)
+               VALUES (?, 'imported', NULL, ?)`,
+            ).run(seedPath, rows.length);
           }
           db.exec('COMMIT');
         } catch (err) {
