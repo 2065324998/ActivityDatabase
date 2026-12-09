@@ -20,6 +20,13 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
   let parseStatus = 'parsed';
   let distanceM = null;
   let durationS = null;
+  let rawSport = null;
+  let lapTotals = null;
+  // Blank/whitespace-only counts as not provided: the file's own values win.
+  const typeProvided = type !== undefined && type !== null && String(type).trim() !== '';
+  const startedAtProvided = startedAt !== undefined && startedAt !== null && String(startedAt).trim() !== '';
+  let normalizedType = normalizeActivityType(type);
+  startedAt = startedAtProvided ? startedAt : null;
 
   if (format === 'fit') {
     try {
@@ -54,9 +61,30 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
     distanceM = parsed.distanceM;
     durationS = parsed.durationS;
     parseStatus = samples.length === 0 ? 'empty' : 'parsed';
+    if (format === 'tcx' && parsed.tcx) {
+      const tcx = parsed.tcx;
+      rawSport = tcx.sport;
+      lapTotals = tcx.lapTotals;
+      // File sport and <Id> apply unless the caller passed a value: an
+      // explicit caller type/startedAt always wins.
+      if (!typeProvided) normalizedType = normalizeActivityType(tcx.sport ?? type);
+      if (!startedAtProvided) startedAt = tcx.startedAt ?? null;
+      // Series stats stay primary for positioned files; lap totals fill only
+      // nulls, never 0s. With no positioned point the series cannot measure
+      // distance and timestamp spans include stopped time, so the file's own
+      // lap totals are authoritative for duration and distance instead.
+      if ((parsed.positionedCount ?? 0) > 0) {
+        if (durationS == null) durationS = tcx.lapTotals.timeS ?? null;
+        if (distanceM == null) distanceM = tcx.lapTotals.distanceM ?? null;
+      } else {
+        if (tcx.lapTotals.timeS != null) durationS = tcx.lapTotals.timeS;
+        if (tcx.lapTotals.distanceM != null) distanceM = tcx.lapTotals.distanceM;
+      }
+      // A TCX file with no trackpoints but lap totals imports as a
+      // summary-only workout, never discarded or shown as empty.
+      if (samples.length === 0 && tcx.lapTotals.lapCount > 0) parseStatus = 'summary';
+    }
   }
-
-  const normalizedType = normalizeActivityType(type);
 
   return {
     samples,
@@ -66,6 +94,10 @@ export function parseActivityBuffer({ filename, buffer, type, startedAt }) {
     format,
     normalizedType,
     startedAt: startedAt || null,
+    rawSport,
+    lapTotals,
+    typeProvided,
+    startedAtProvided,
   };
 }
 

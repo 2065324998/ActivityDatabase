@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS activities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   type TEXT NOT NULL DEFAULT 'other',
+  raw_sport TEXT,
   source_filename TEXT NOT NULL,
   format TEXT NOT NULL,
   file_path TEXT NOT NULL,
@@ -23,6 +24,11 @@ CREATE TABLE IF NOT EXISTS activities (
   sample_count INTEGER NOT NULL DEFAULT 0,
   duration_s REAL,
   distance_m REAL,
+  lap_time_s REAL,
+  lap_distance_m REAL,
+  lap_calories REAL,
+  lap_avg_hr REAL,
+  lap_max_hr REAL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -39,6 +45,7 @@ CREATE TABLE IF NOT EXISTS samples (
   speed_mps REAL,
   cadence REAL,
   power_w REAL,
+  distance_m REAL,
   UNIQUE (activity_id, seq)
 );
 
@@ -58,7 +65,24 @@ export function openDb(dbPath = ':memory:') {
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  // Idempotent migration for database files created before the TCX-fidelity
+  // columns existed: nullable ADD COLUMN only, so every existing row stays
+  // readable with null in the new fields.
+  ensureColumn(db, 'activities', 'raw_sport', 'TEXT');
+  ensureColumn(db, 'activities', 'lap_time_s', 'REAL');
+  ensureColumn(db, 'activities', 'lap_distance_m', 'REAL');
+  ensureColumn(db, 'activities', 'lap_calories', 'REAL');
+  ensureColumn(db, 'activities', 'lap_avg_hr', 'REAL');
+  ensureColumn(db, 'activities', 'lap_max_hr', 'REAL');
+  ensureColumn(db, 'samples', 'distance_m', 'REAL');
   return db;
+}
+
+function ensureColumn(db, table, column, decl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
 }
 
 export function userByEmail(db, email) {

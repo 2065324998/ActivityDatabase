@@ -375,6 +375,8 @@ export function parseFit(buffer) {
 
     const elapsed = tMs != null && firstDateMs != null ? (tMs - firstDateMs) / 1000 : null;
 
+    // The records parsed here carry no per-point distance: null, never 0.
+    // The key stays present so every format shares one sample shape.
     samples.push({
       seq,
       t: tIso,
@@ -386,6 +388,7 @@ export function parseFit(buffer) {
       speed_mps: speed,
       cadence: cad,
       power_w: power,
+      distance_m: null,
     });
     seq++;
   }

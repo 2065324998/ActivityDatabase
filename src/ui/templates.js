@@ -2,7 +2,7 @@
 // Signatures are unchanged so callers in src/app.js keep working.
 import { escapeHtml, layout, errorBanner, emptyState } from './layout.js';
 import { activityCard, filterForm, statList, uploadForm, editForm, deleteForm } from './components.js';
-import { seriesCharts } from './charts.js';
+import { seriesCharts, trackMap } from './charts.js';
 
 // Default page size for the activities list. Lives here (not in
 // src/constants.js, which is export-count-gated) so the JSON API in
@@ -110,18 +110,34 @@ export function detailPage({ activity, averages, series, user, error } = {}) {
   const created = escapeHtml(a.created_at || '');
   const duration = a.duration_s != null ? escapeHtml(a.duration_s) : '—';
   const distance = a.distance_m != null ? escapeHtml(a.distance_m) : '—';
+  const rawSport = a.raw_sport != null && a.raw_sport !== '' ? escapeHtml(a.raw_sport) : '—';
+  const isSummary = a.parse_status === 'summary';
 
-  const meta = `<ul class="meta"><li><span>Type:</span> ${type}</li><li><span>File:</span> ${fname}</li><li><span>Format:</span> ${escapeHtml(a.format)}</li><li><span>Started:</span> ${started || '(not set)'}</li><li><span>Created:</span> ${created}</li><li><span>Duration:</span> ${duration} s</li><li><span>Distance:</span> ${distance} m</li></ul>`;
+  const meta = `<ul class="meta"><li><span>Type:</span> ${type}</li><li><span>Sport:</span> ${rawSport}</li><li><span>File:</span> ${fname}</li><li><span>Format:</span> ${escapeHtml(a.format)}</li><li><span>Started:</span> ${started || '(not set)'}</li><li><span>Created:</span> ${created}</li><li><span>Duration:</span> ${duration} s</li><li><span>Distance:</span> ${distance} m</li></ul>`;
+
+  const lapVal = (v, suffix) => (v != null && v !== '' ? `${escapeHtml(v)}${suffix ? ` ${suffix}` : ''}` : '—');
+  const lapHtml =
+    a.lap_time_s != null || a.lap_distance_m != null || a.lap_calories != null || a.lap_avg_hr != null || a.lap_max_hr != null
+      ? `<section aria-labelledby="laps-h"><h2 id="laps-h">Lap totals</h2><dl class="stats"><div><dt>Lap time</dt><dd>${lapVal(a.lap_time_s, 's')}</dd></div><div><dt>Lap distance</dt><dd>${lapVal(a.lap_distance_m, 'm')}</dd></div><div><dt>Lap calories</dt><dd>${lapVal(a.lap_calories, '')}</dd></div><div><dt>Lap avg heart rate</dt><dd>${lapVal(a.lap_avg_hr, 'bpm')}</dd></div><div><dt>Lap max heart rate</dt><dd>${lapVal(a.lap_max_hr, 'bpm')}</dd></div></dl></section>`
+      : '';
+  const summaryNote = isSummary
+    ? `<p class="note" role="note">This file has no time series: the totals above come from its lap records.</p>`
+    : '';
 
   const avgHtml = `<section aria-labelledby="averages-h"><h2 id="averages-h">Averages</h2>${statList(a, averages)}</section>`;
 
   const rows = Array.isArray(series) ? series : [];
   const charts = seriesCharts(rows);
-  const seriesHtml = `<section aria-labelledby="series-h"><h2 id="series-h">Series</h2>${charts || emptyState('samples')}</section>`;
+  const mapSvg = trackMap(rows);
+  const mapHtml = mapSvg || `<p class="muted">No positions recorded, so no map is shown.</p>`;
+  const seriesHtml = isSummary
+    ? `<section aria-labelledby="series-h"><h2 id="series-h">Series</h2>${emptyState('samples')}</section>`
+    : `<section aria-labelledby="series-h"><h2 id="series-h">Series</h2>${charts || emptyState('samples')}</section>`;
+  const mapSection = isSummary ? '' : `<section aria-labelledby="map-h"><h2 id="map-h">Map</h2>${mapHtml}</section>`;
 
   const downloadLink = `<p><a class="btn btn-ghost" href="/api/activities/${id}/raw">Download raw file (${fname})</a></p>`;
 
-  const body = `${err}<h1>Activity ${id}</h1>${meta}${downloadLink}<section aria-labelledby="edit-h"><h2 id="edit-h">Edit</h2>${editForm(a)}</section><section aria-labelledby="delete-h"><h2 id="delete-h">Delete</h2>${deleteForm(a)}</section>${avgHtml}${seriesHtml}<p><a href="/activities">Back to list</a></p>`;
+  const body = `${err}<h1>Activity ${id}</h1>${meta}${summaryNote}${lapHtml}${downloadLink}<section aria-labelledby="edit-h"><h2 id="edit-h">Edit</h2>${editForm(a)}</section><section aria-labelledby="delete-h"><h2 id="delete-h">Delete</h2>${deleteForm(a)}</section>${avgHtml}${seriesHtml}${mapSection}<p><a href="/activities">Back to list</a></p>`;
   return layout({ title: `Activity ${id}`, user, body });
 }
 

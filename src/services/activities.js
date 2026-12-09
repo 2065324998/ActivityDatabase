@@ -250,19 +250,40 @@ export function createActivityService({ db, uploadsRoot }) {
               } catch (err) {
                 if (err.message !== 'not_gpx_tcx') throwWithStatus(err.message, 422);
                 // A block with `<Activity>` tags but no parseable trackpoints
-                // stores as `empty`, mirroring the whole-file path for the
-                // same shape (a namespaced wrapper alone trips the tag gate).
-                blockParsed = { samples: [], distanceM: 0, durationS: null };
+                // stores as `empty` (or `summary` below when it has laps),
+                // mirroring the whole-file path for the same shape.
+                blockParsed = { samples: [], distanceM: null, durationS: null, tcx: null };
               }
+              const lapTotals = blockParsed.tcx ? blockParsed.tcx.lapTotals : null;
+              // Explicit caller type/startedAt win over every block; otherwise
+              // the block's own Sport and <Id> win (first-Activity-wins per
+              // block, samples still scanned from the block text).
+              const normalizedType = parsed.typeProvided
+                ? parsed.normalizedType
+                : normalizeActivityType(block.sport ?? parsed.normalizedType);
+              const startedAt = parsed.startedAtProvided ? parsed.startedAt : (block.startedAt ?? parsed.startedAt);
+              // Same rule as ingest: series primary when positioned, lap
+              // totals authoritative when no point carries a position.
+              let distanceM = blockParsed.distanceM;
+              let durationS = blockParsed.durationS;
+              if ((blockParsed.positionedCount ?? 0) > 0) {
+                if (durationS == null) durationS = lapTotals?.timeS ?? null;
+                if (distanceM == null) distanceM = lapTotals?.distanceM ?? null;
+              } else {
+                if (lapTotals?.timeS != null) durationS = lapTotals.timeS;
+                if (lapTotals?.distanceM != null) distanceM = lapTotals.distanceM;
+              }
+              let parseStatus = blockParsed.samples.length === 0 ? 'empty' : 'parsed';
+              if (blockParsed.samples.length === 0 && (lapTotals?.lapCount ?? 0) > 0) parseStatus = 'summary';
               return {
                 samples: blockParsed.samples,
-                parseStatus: blockParsed.samples.length === 0 ? 'empty' : 'parsed',
-                distanceM: blockParsed.distanceM,
-                durationS: blockParsed.durationS,
-                // Block Sport wins; otherwise the query `type` (already
-                // normalized by parseBuffer); otherwise `other`.
-                normalizedType: normalizeActivityType(block.sport ?? parsed.normalizedType),
-                startedAt: block.startedAt ?? parsed.startedAt,
+                parseStatus,
+                distanceM,
+                durationS,
+                normalizedType,
+                startedAt,
+                rawSport: block.sport,
+                lapTotals,
               };
             });
           }
@@ -275,18 +296,21 @@ export function createActivityService({ db, uploadsRoot }) {
             durationS: parsed.durationS,
             normalizedType: parsed.normalizedType,
             startedAt: parsed.startedAt,
+            rawSport: parsed.rawSport,
+            lapTotals: parsed.lapTotals,
           },
         ];
 
         const insert = db.prepare(
           `INSERT INTO activities
-          (user_id, type, source_filename, format, file_path, file_size, started_at, parse_status, sample_count, duration_s, distance_m)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (user_id, type, raw_sport, source_filename, format, file_path, file_size, started_at, parse_status, sample_count, duration_s, distance_m,
+           lap_time_s, lap_distance_m, lap_calories, lap_avg_hr, lap_max_hr)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         const insertSample = db.prepare(
           `INSERT INTO samples
-          (activity_id, seq, t, elapsed_s, lat, lon, ele_m, hr_bpm, speed_mps, cadence, power_w)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (activity_id, seq, t, elapsed_s, lat, lon, ele_m, hr_bpm, speed_mps, cadence, power_w, distance_m)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
 
         const rawBytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
@@ -299,9 +323,11 @@ export function createActivityService({ db, uploadsRoot }) {
         db.exec('BEGIN IMMEDIATE');
         try {
           for (const entry of entries) {
+            const lap = entry.lapTotals ?? {};
             const info = insert.run(
               userId,
               entry.normalizedType,
+              entry.rawSport ?? null,
               parsed.safeName,
               parsed.format,
               '',
@@ -311,6 +337,11 @@ export function createActivityService({ db, uploadsRoot }) {
               entry.samples.length,
               entry.durationS,
               entry.distanceM,
+              lap.timeS ?? null,
+              lap.distanceM ?? null,
+              lap.calories ?? null,
+              lap.avgHr ?? null,
+              lap.maxHr ?? null,
             );
             const activityId = Number(info.lastInsertRowid);
             if (firstActivityId === null) {
@@ -340,6 +371,7 @@ export function createActivityService({ db, uploadsRoot }) {
                   s.speed_mps,
                   s.cadence,
                   s.power_w,
+                  s.distance_m ?? null,
                 );
               }
             });
@@ -347,6 +379,7 @@ export function createActivityService({ db, uploadsRoot }) {
               id: activityId,
               user_id: userId,
               type: entry.normalizedType,
+              raw_sport: entry.rawSport ?? null,
               source_filename: parsed.safeName,
               format: parsed.format,
               file_path: relativePath,
@@ -356,6 +389,11 @@ export function createActivityService({ db, uploadsRoot }) {
               sample_count: entry.samples.length,
               duration_s: entry.durationS,
               distance_m: entry.distanceM,
+              lap_time_s: lap.timeS ?? null,
+              lap_distance_m: lap.distanceM ?? null,
+              lap_calories: lap.calories ?? null,
+              lap_avg_hr: lap.avgHr ?? null,
+              lap_max_hr: lap.maxHr ?? null,
             });
           }
           db.exec('COMMIT');

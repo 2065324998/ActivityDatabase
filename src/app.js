@@ -10,7 +10,7 @@ import { UNAVAILABLE_REASON } from './services/health.js';
 import { MAX_FILE_BYTES } from './constants.js';
 import { registerPage, loginPage, listPage, detailPage, uploadPage, notFoundPage, layout, pageLinks, PAGE_SIZE } from './ui/templates.js';
 
-const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w'];
+const SAMPLE_FIELDS = ['seq', 't', 'elapsed_s', 'lat', 'lon', 'ele_m', 'hr_bpm', 'speed_mps', 'cadence', 'power_w', 'distance_m'];
 
 function parseLimit(value, fallback, max) {
   const n = Number(value);
@@ -329,6 +329,10 @@ export function buildApp({
       start: request.query.start ? String(request.query.start) : undefined,
       end: request.query.end ? String(request.query.end) : undefined,
     });
+    // Per-field present-value counts double as the series manifest: they say
+    // which series the activity has and how many values each average used.
+    // Averages always use only the values present, never invented fill.
+    const has = (n) => (n ?? 0) > 0;
     return {
       activityId: activity.id,
       parseStatus: activity.parse_status,
@@ -341,6 +345,25 @@ export function buildApp({
       maxSpeed: agg.max_speed,
       avgCadence: agg.avg_cadence,
       avgPower: agg.avg_power,
+      hrCount: agg.hr_count,
+      cadenceCount: agg.cadence_count,
+      powerCount: agg.power_count,
+      eleCount: agg.ele_count,
+      speedCount: agg.speed_count,
+      distanceCount: agg.distance_count,
+      series: {
+        hr: has(agg.hr_count),
+        speed: has(agg.speed_count),
+        ele: has(agg.ele_count),
+        cadence: has(agg.cadence_count),
+        power: has(agg.power_count),
+        distance: has(agg.distance_count),
+      },
+      lapTimeS: activity.lap_time_s,
+      lapDistanceM: activity.lap_distance_m,
+      lapCalories: activity.lap_calories,
+      lapAvgHr: activity.lap_avg_hr,
+      lapMaxHr: activity.lap_max_hr,
       firstT: agg.first_t,
       lastT: agg.last_t,
     };

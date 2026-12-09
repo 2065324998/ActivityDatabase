@@ -25,7 +25,7 @@ export function createSampleService({ db, uploadsRoot }) {
         // If caller did not provide selected, we need to return all default fields but query is built by caller?
         // For safety, if cols is null we select all known columns via *
         // But the service expects fields to be already filtered to allowed list, matching app.js behavior.
-        const selectCols = cols || '"seq", "t", "elapsed_s", "lat", "lon", "ele_m", "hr_bpm", "speed_mps", "cadence", "power_w"';
+        const selectCols = cols || '"seq", "t", "elapsed_s", "lat", "lon", "ele_m", "hr_bpm", "speed_mps", "cadence", "power_w", "distance_m"';
         const rows = db
           .prepare(`SELECT ${selectCols} FROM samples WHERE ${clauses.join(' AND ')} ORDER BY seq LIMIT ? OFFSET ?`)
           .all(...params, l, o);
@@ -51,6 +51,9 @@ export function createSampleService({ db, uploadsRoot }) {
             `SELECT COUNT(*) AS sample_count, AVG(hr_bpm) AS avg_hr, MAX(hr_bpm) AS max_hr,
                   AVG(speed_mps) AS avg_speed, MAX(speed_mps) AS max_speed,
                   AVG(cadence) AS avg_cadence, AVG(power_w) AS avg_power,
+                  COUNT(hr_bpm) AS hr_count, COUNT(cadence) AS cadence_count,
+                  COUNT(power_w) AS power_count, COUNT(ele_m) AS ele_count,
+                  COUNT(speed_mps) AS speed_count, COUNT(distance_m) AS distance_count,
                   MIN(t) AS first_t, MAX(t) AS last_t
              FROM samples WHERE ${clauses.join(' AND ')}`,
           )
